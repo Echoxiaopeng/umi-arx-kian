@@ -45,7 +45,8 @@ DAgger (``--dagger``)::
     # traj also under data_local/kai0_dagger/model_traj/
 
 Controls (--dagger): C=start episode+policy, D=drag intervene, R=resume policy,
-  S=save episode then return to init, B=abort episode, Q=quit (aborts open episode).
+  S=save then return to init, B=abort (then Enter=return to init),
+  Enter=return to init when idle, Q=quit. During return-to-init all other keys ignored.
 
 Live dashboard (default on): http://127.0.0.1:8090/  (--no-web to disable).
 
@@ -579,7 +580,8 @@ def _web_keys_from_cmds(
             out.append("r")
         elif dagger and action in {"b", "abort"}:
             out.append("b")
-        elif (not dagger) and action in {"init", "enter", "return_init"}:
+        elif action in {"init", "enter", "return_init"}:
+            # Eval: return-to-init after stop. Dagger: return-to-init after abort/idle.
             out.append("\n")
         elif action in {"q", "home", "quit"}:
             out.append("q")
@@ -1650,14 +1652,14 @@ def run_dagger_v2(
 
     def _status_text() -> str:
         if motion_busy:
-            return "INIT  (wait… ignore C until done)"
+            return "INIT  (returning… keys ignored)"
         if not recording:
-            return "IDLE  C:start D:n/a S:n/a Q:quit"
+            return "IDLE  C:start  Enter:init  Q:quit"
         if drag_mode:
-            return "DRAG  R:policy S:save B:abort Q:quit"
+            return "DRAG  R:policy S:save+init B:abort Q:quit"
         if executing:
-            return f"POLICY  buf={len(buffer)}  D:drag S:save B:abort Q:quit"
-        return "HOLD  C:policy D:drag S:save B:abort Q:quit"
+            return f"POLICY  buf={len(buffer)}  D:drag S:save+init B:abort Q:quit"
+        return "HOLD  C:policy D:drag S:save+init B:abort Q:quit"
 
     def _mode_name() -> str:
         if motion_busy:
@@ -1935,6 +1937,15 @@ def run_dagger_v2(
 
     def _return_to_init(*, reason: str) -> None:
         nonlocal last_commanded, motion_busy
+        if motion_busy:
+            _log("[DAgger] Ignore Enter/init: already returning to init")
+            return
+        if recording:
+            _log(
+                "[DAgger] Ignore Enter: episode still active "
+                "(S=save+init, B=abort then Enter=init)"
+            )
+            return
         if init_q14 is None:
             _log(
                 f"[DAgger] skip return-to-init after {reason} "
@@ -1946,7 +1957,7 @@ def run_dagger_v2(
         _flush_keys()
         _log(
             f"[DAgger] Returning to init after {reason}... "
-            "(ignore C until finished)"
+            "(all other keys ignored until finished)"
         )
         _diag_snapshot(
             f"return_init_before:{reason}",
@@ -2076,7 +2087,7 @@ def run_dagger_v2(
             _hold()
         except Exception as exc:  # noqa: BLE001
             _log(f"post-abort hold warning: {exc}")
-        _log("[DAgger] Episode aborted")
+        _log("[DAgger] Episode aborted — press Enter to return to init")
 
     def _quit() -> None:
         nonlocal drag_mode, recording, motion_busy
@@ -2197,8 +2208,8 @@ def run_dagger_v2(
         f"out={output_dir}"
     )
     _log(
-        "[DAgger] ready. C=start episode+policy, D=drag, R=resume, "
-        "S=save, B=abort, Q=quit"
+        "[DAgger] ready. C=start, D=drag, R=resume, "
+        "S=save+init, B=abort, Enter=init (after abort/idle), Q=quit"
     )
     if web_state is not None:
         web_state.update(
@@ -2238,6 +2249,15 @@ def run_dagger_v2(
             for key in list(keys.read()) + _web_keys_from_cmds(
                 web_cmds, dagger=True
             ):
+                # 回 init 途中：只允许 Q 退出，其余全部忽略，防止与运动冲突
+                if motion_busy:
+                    if key == "q":
+                        _quit()
+                        return
+                    _log(
+                        f"[DAgger] Ignore '{key!r}' while returning to init"
+                    )
+                    continue
                 if key == "q":
                     _quit()
                     return
@@ -2248,9 +2268,13 @@ def run_dagger_v2(
                 elif key == "r":
                     _resume_policy()
                 elif key == "s":
+                    # 保存后同步回 init（_save_episode → _return_to_init）
                     _save_episode()
                 elif key == "b":
+                    # 仅丢弃 episode；回 init 需再按 Enter
                     _abort()
+                elif key in {"\n", "\r"}:
+                    _return_to_init(reason="enter")
 
             if motion_busy:
                 # 回 init 中：无 episode 录制；锁外做 preview，避免长时间占 obs_lock
