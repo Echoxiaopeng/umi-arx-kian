@@ -375,8 +375,12 @@ class Arx5EnvBimanualRS(Arx5Env):
         self.last_align_camera_idx: Optional[int] = None
         self.last_align_timestamp: Optional[float] = None
 
-    def get_obs(self) -> dict:
-        """Align over all opened cameras; emit camera1_depth when present."""
+    def get_obs(self, *, accumulate_obs: bool = True) -> dict:
+        """Align over all opened cameras; emit camera1_depth when present.
+
+        Pass ``accumulate_obs=False`` from policy-infer threads so only the
+        DAgger record worker writes ``obs_accumulator`` during an episode.
+        """
         assert self.is_ready
         k = (
             math.ceil(
@@ -465,7 +469,7 @@ class Arx5EnvBimanualRS(Arx5Env):
                 }
             )
 
-        if self.obs_accumulator is not None:
+        if accumulate_obs and self.obs_accumulator is not None:
             for robot_idx, last_robot_data in enumerate(last_robots_data):
                 self.obs_accumulator.put(
                     data={

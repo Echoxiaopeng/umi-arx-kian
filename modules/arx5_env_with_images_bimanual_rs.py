@@ -4,12 +4,14 @@ Bimanual ZMQ Arx5Env that writes RGB (+ D435 depth) into replay_buffer.zarr.
 
 from __future__ import annotations
 
+import time
 from collections import defaultdict
 from typing import Dict, List, Optional
 
 import numpy as np
 
 from modules.arx5_env_bimanual_rs import Arx5EnvBimanualRS
+from modules.timestamp_accumulator import ObsAccumulator, TimestampActionAccumulator
 from utils.interpolation_util import (
     PoseInterpolator,
     continuize_action_rotvecs,
@@ -43,14 +45,62 @@ class Arx5EnvWithImages(Arx5EnvBimanualRS):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.image_accumulator: Optional[ImageAccumulator] = None
+        self._episode_record_video = False
 
-    def start_episode(self, start_time=None):
-        super().start_episode(start_time=start_time)
+    def start_episode(self, start_time=None, *, record_video: bool = True):
+        """启动 accumulator；可选同时实时编码 mp4。
+
+        RGB/depth 经 ``image_accumulator`` 写入 ``replay_buffer.zarr``。
+        控制线程上实时编 mp4 会和 20Hz 环抢时间（dagger 比 eval 更抖），
+        因此 DAgger 通常传 ``record_video=False``；但 zarr 录图仍在
+        每拍 ``get_obs`` 里同步 ``put``，仍可能拖慢控制环。
+        """
+        if start_time is None:
+            start_time = time.time()
+        self.start_time = start_time
+        assert self.is_ready
+
+        episode_id = self.replay_buffer.n_episodes
+        self.camera.restart_put(start_time=start_time)
+        self._episode_record_video = bool(record_video)
+        if record_video:
+            this_video_dir = self.video_dir.joinpath(str(episode_id))
+            this_video_dir.mkdir(parents=True, exist_ok=True)
+            video_paths = [
+                str(this_video_dir.joinpath(f"{i}.mp4").absolute())
+                for i in range(self.camera.n_cameras)
+            ]
+            self.camera.start_recording(
+                video_path=video_paths, start_time=start_time
+            )
+        else:
+            # Avoid leaving an empty videos/{ep}/ from a previous partial start.
+            this_video_dir = self.video_dir.joinpath(str(episode_id))
+            if this_video_dir.exists() and not any(this_video_dir.iterdir()):
+                try:
+                    this_video_dir.rmdir()
+                except OSError:
+                    pass
+
+        self.obs_accumulator = ObsAccumulator()
+        self.action_accumulator = TimestampActionAccumulator(
+            start_time=start_time, dt=1 / self.frequency
+        )
         self.image_accumulator = ImageAccumulator()
+        vid = "mp4+zarr" if record_video else "zarr-only (no mp4)"
+        print(f"Episode {episode_id} started! ({vid})")
 
-    def get_obs(self) -> dict:
-        obs_data = super().get_obs()
-        if self.image_accumulator is not None:
+    def get_obs(
+        self, *, accumulate_images: bool = True, accumulate_obs: bool = True
+    ) -> dict:
+        """取观测；推理线程请传 ``accumulate_images=False, accumulate_obs=False``。
+
+        DAgger 录制由后台 worker 做完整 accumulate。推理线程若再走默认路径，
+        会向 accumulator 重复 put，并与 worker 争用 ``last_camera_data``。
+        """
+        obs_data = super().get_obs(accumulate_obs=accumulate_obs)
+        # Worker 热路径：三路相机写入 image_accumulator（曾在控制线程造成 overrun）
+        if accumulate_images and self.image_accumulator is not None:
             camera_data = {}
             timestamps = obs_data.get("timestamp", None)
             if timestamps is not None:
@@ -68,12 +118,15 @@ class Arx5EnvWithImages(Arx5EnvBimanualRS):
             self.obs_accumulator = None
             self.action_accumulator = None
             self.image_accumulator = None
+            self._episode_record_video = False
             return
 
-        try:
-            self.camera.stop_recording()
-        except Exception as exc:  # noqa: BLE001
-            print(f"stop_recording warning: {exc}")
+        if self._episode_record_video:
+            try:
+                self.camera.stop_recording()
+            except Exception as exc:  # noqa: BLE001
+                print(f"stop_recording warning: {exc}")
+        self._episode_record_video = False
 
         if self.obs_accumulator is not None:
             assert self.action_accumulator is not None

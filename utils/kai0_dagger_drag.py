@@ -37,7 +37,10 @@ def record_pose_action(
     *,
     last_rotvecs: list[np.ndarray | None] | None = None,
 ) -> None:
-    """Put current TCP pose into action_accumulator (no robot command)."""
+    """把当前 TCP pose 写入 action_accumulator（不下发机器人指令）。
+
+    由控制环 ``_record_tick`` 每拍调用，与 get_obs 录图同线程，计入 50ms 预算。
+    """
     if env.action_accumulator is None:
         return
     n_robots = len(env.robots)
@@ -82,10 +85,13 @@ def leave_drag_stay_pose(env: Arx5EnvWithImages) -> None:
 
 def abort_episode(env: Arx5EnvWithImages) -> None:
     """Stop recording without writing zarr (do not drop a previously saved ep)."""
-    try:
-        env.camera.stop_recording()
-    except Exception as exc:  # noqa: BLE001
-        print(f"stop_recording warning: {exc}")
+    if getattr(env, "_episode_record_video", True):
+        try:
+            env.camera.stop_recording()
+        except Exception as exc:  # noqa: BLE001
+            print(f"stop_recording warning: {exc}")
+    if hasattr(env, "_episode_record_video"):
+        env._episode_record_video = False
 
     episode_id = env.replay_buffer.n_episodes
     video_dir = env.video_dir.joinpath(str(episode_id))

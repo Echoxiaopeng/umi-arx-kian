@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Kai0 ARX5 bimanual eval — RTC v2 (official async + StreamActionBuffer).
-
+263 537 430
 Aligns client scheduling with kai0
 ``train_deploy_alignment/inference/arx/inference/arx_openpi_inference_rtc.py``:
 
@@ -60,11 +60,13 @@ Disable with ``--no-save-model-traj``; skip images with ``--no-save-traj-images`
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 import importlib.util
 import json
 from multiprocessing.managers import SharedMemoryManager
 import os
 from pathlib import Path
+import queue
 import sys
 import threading
 import time
@@ -114,6 +116,24 @@ DEFAULT_PROMPT = _v1.DEFAULT_PROMPT
 DEFAULT_INIT_JOINTS = _v1.DEFAULT_INIT_JOINTS
 # Joint-space home (ARX --joint): arm q → 0, grippers open-ish at 0.
 DEFAULT_HOME_JOINTS14 = np.zeros(ACTION_DIM, dtype=np.float64)
+
+# DAgger record-worker queue capacity (~2s at 20 Hz).
+_DAGGER_RECORD_QSIZE = 40
+
+
+@dataclass
+class _DaggerRecordJob:
+    """One control tick's side-work for the async DAgger record worker."""
+
+    step: int
+    measured: np.ndarray
+    act: np.ndarray
+    guarded: np.ndarray
+    mode: str
+    do_record: bool
+    intervention: int
+    with_jpeg: bool
+    status: str
 
 
 class _DelayTracker:
@@ -1084,12 +1104,52 @@ def run_dagger_v2(
     _warn_track_err = 0.20
     _warn_guard_sat = max(1e-4, float(max_joint_step) * 0.9)
     _last_jump_warn_t = 0.0
+    # Prefer clear-and-wait over continuous max-step chase when lagging with a
+    # far upcoming act (user preferred this feel vs pin-only eval-style chase).
+    # Mild lag alone only pins the anchor; flush only if |act-meas| is large.
+    # Cooldown after flush: otherwise later episodes stutter
+    # move → flush → wait infer → move → flush… (ep21/24 in run_20261126_165201).
+    buf_low_thresh = max(1, int(latency_k) // 2)
+    reanchor_flush_act_thresh = max(0.25, float(max_joint_step) * 3.0)
+    reanchor_flush_cooldown_ticks = max(1, int(round(float(frequency) * 3.0)))  # ~3s
+    flush_cooldown_left = 0
+    # Infer-stall detector: expect ~inference_rate updates; warn if silent.
+    infer_stall_ticks = 0
+    last_seen_infer_count = 0
+    reanchor_streak = 0
+    overrun_count = 0
+    overrun_sum_s = 0.0
+    overrun_max_s = 0.0
+    # overrun = 整拍超时（下发后 get_obs/录制太慢 → 下一拍指令推迟 → 手臂卡顿）
+    # dispatch_lag = 周期起点→下发；很小说明下发本身不慢，卡顿在后半段录制。
+    # Wall time from period start → dispatch; high jitter = felt shake even
+    # when the loop still meets the 50 ms deadline (overrun=0).
+    dispatch_lag_sum_s = 0.0
+    dispatch_lag_max_s = 0.0
+    dispatch_lag_n = 0
     recorder = traj_recorder or ModelTrajRecorder(
         Path("."), enabled=False
     )
+    # ---------- 线程分工（DAgger）----------
+    # 控制线程（本函数 while 循环，20Hz）：读键 → pop 动作 → _dispatch_cmd → 入队 → 节流预览 → precise_wait
+    # 推理线程（_infer_loop）：~4Hz 拉策略 chunk 填 buffer（不写 accumulator）
+    # 录制线程（_record_worker_loop）：get_obs / zarr / model_traj（禁止 cv2.imshow，避免非主线程挂死）
+    # 控制热路径入口：下方 while True + POLICY 末尾 _dispatch_cmd / _finish_tick_after_dispatch
+    obs_lock = threading.Lock()
+    preview_lock = threading.Lock()
+    latest_preview_obs: dict | None = None
+    record_q: queue.Queue = queue.Queue(maxsize=_DAGGER_RECORD_QSIZE)
+    record_drop = 0
+    record_stop = threading.Event()
+    worker_last_get_obs_ms = 0.0
+    worker_last_job_ms = 0.0
 
     def _hold() -> None:
-        _v1.hold_current(env, immediate=use_immediate)
+        try:
+            _v1.hold_current(env, immediate=use_immediate)
+        except Exception as exc:  # noqa: BLE001
+            # teardown 时控制器 SHM 队列可能已 Full/关闭
+            _log(f"[DAgger] hold ignored: {type(exc).__name__}: {exc}")
 
     def _log(msg: str) -> None:
         print(msg, flush=True)
@@ -1112,6 +1172,314 @@ def run_dagger_v2(
         if q is None:
             return
         buffer.last_action = np.asarray(q, dtype=np.float64).copy()
+
+    def _flush_stream_keep_executing(
+        measured: np.ndarray | None, *, reason: str
+    ) -> np.ndarray | None:
+        """Drop buffer + in-flight infer; stay in POLICY but blend next chunk
+        from measured (same idea as soft-hold exit)."""
+        nonlocal action_epoch, empty_streak, soft_pure_hold_active, reanchor_streak
+        nonlocal last_commanded, flush_cooldown_left
+        action_epoch += 1
+        buffer.clear()
+        soft_pure_hold_active = False
+        empty_streak = 0
+        reanchor_streak = 0
+        # Arm the cooldown for reanchor_far_act; soft_hold_exit also benefits.
+        flush_cooldown_left = int(reanchor_flush_cooldown_ticks)
+        q = measured if measured is not None else _safe_measured()
+        if q is not None:
+            q = np.asarray(q, dtype=np.float64).copy()
+            last_commanded = q
+            _seed_buffer_anchor(q)
+        else:
+            last_commanded = None
+        _reseed_prev_from_state()
+        _log(
+            f"[DAgger] stream flush ({reason}): clear buffer + reseed "
+            f"+ epoch={action_epoch} "
+            f"cooldown={flush_cooldown_left}ticks "
+            f"(hold until next chunk)"
+        )
+        _diag_snapshot(f"flush:{reason}", measured=q, last_cmd=q)
+        return q
+
+    def _note_dispatch_lag(t_period0: float) -> None:
+        nonlocal dispatch_lag_sum_s, dispatch_lag_max_s, dispatch_lag_n
+        lag = time.monotonic() - float(t_period0)
+        dispatch_lag_n += 1
+        dispatch_lag_sum_s += lag
+        dispatch_lag_max_s = max(dispatch_lag_max_s, lag)
+
+    def _enqueue_record_job(
+        *,
+        step: int,
+        measured: np.ndarray,
+        act: np.ndarray,
+        guarded: np.ndarray,
+        mode: str,
+        do_record: bool,
+    ) -> None:
+        """【控制线程调用】把本拍侧写任务丢给录制线程；put_nowait，绝不拖慢 20Hz。"""
+        nonlocal record_drop
+        if record_stop.is_set():
+            return
+        job = _DaggerRecordJob(
+            step=int(step),
+            measured=np.asarray(measured, dtype=np.float64).copy(),
+            act=np.asarray(act, dtype=np.float64).copy(),
+            guarded=np.asarray(guarded, dtype=np.float64).copy(),
+            mode=str(mode),
+            do_record=bool(do_record),
+            intervention=1 if drag_mode else 0,
+            with_jpeg=(int(step) % 4 == 0),
+            status=_status_text(),
+        )
+        try:
+            record_q.put_nowait(job)
+        except queue.Full:
+            # 宁可丢一帧录制，也不阻塞下一拍关节下发
+            record_drop += 1
+            if record_drop == 1 or record_drop % 20 == 0:
+                print(
+                    f"[dagger] record_drop={record_drop} "
+                    f"q={record_q.qsize()} "
+                    f"worker_get_obs={worker_last_get_obs_ms:.0f}ms "
+                    f"worker_job={worker_last_job_ms:.0f}ms "
+                    f"(queue full; ctrl loop not blocked)",
+                    flush=True,
+                )
+
+    def _drain_record_queue(*, timeout_s: float = 8.0) -> None:
+        """【存盘/中止前】等录制线程消化完当前队列，再 end_episode，避免 zarr 缺帧。"""
+        done = threading.Event()
+        deadline = time.monotonic() + float(timeout_s)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                _log("[DAgger/WARN] record queue drain timeout")
+                return
+            try:
+                record_q.put(("__drain__", done), timeout=min(0.2, remaining))
+                break
+            except queue.Full:
+                # 腾出一个槽给 drain sentinel（迟到的 job 已无意义）
+                try:
+                    record_q.get_nowait()
+                    record_q.task_done()
+                except queue.Empty:
+                    time.sleep(0.01)
+        if not done.wait(timeout=max(0.1, deadline - time.monotonic())):
+            _log("[DAgger/WARN] record queue drain wait timeout")
+
+    def _maybe_preview_from_cache() -> None:
+        """【控制主线程】用 worker 缓存的最新 obs 做 OpenCV 预览（节流，不 get_obs）。"""
+        if not preview_enabled or step_count % 4 != 0:
+            return
+        with preview_lock:
+            obs = latest_preview_obs
+        if obs is None:
+            return
+        try:
+            _v1.show_preview(obs, _status_text(), enabled=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[dagger] preview warning: {exc}", flush=True)
+
+    def _record_worker_loop() -> None:
+        """【录制线程】完整 get_obs+accumulator；禁止 cv2.imshow（非主线程会挂死）。"""
+        nonlocal latest_preview_obs, worker_last_get_obs_ms, worker_last_job_ms
+        while True:
+            item = record_q.get()
+            try:
+                if item is None:
+                    return
+                if isinstance(item, tuple) and item and item[0] == "__drain__":
+                    item[1].set()
+                    continue
+                job = item
+                assert isinstance(job, _DaggerRecordJob)
+                t_job0 = time.monotonic()
+                try:
+                    # 锁只包 get_obs，避免和 infer 并发改 last_camera_data
+                    t_obs0 = time.monotonic()
+                    with obs_lock:
+                        try:
+                            obs = env.get_obs(
+                                accumulate_images=True, accumulate_obs=True
+                            )
+                        except TypeError:
+                            obs = env.get_obs()
+                    worker_last_get_obs_ms = (
+                        time.monotonic() - t_obs0
+                    ) * 1000.0
+                    if worker_last_get_obs_ms > 200.0:
+                        print(
+                            f"[dagger/record] WARN get_obs="
+                            f"{worker_last_get_obs_ms:.0f}ms "
+                            f"step={job.step}",
+                            flush=True,
+                        )
+                    with preview_lock:
+                        latest_preview_obs = obs
+                    if job.do_record:
+                        # UMI pose/action → action_accumulator；图已在 get_obs 进 image_accumulator
+                        record_pose_action(
+                            env, obs, last_rotvecs=last_rotvecs
+                        )
+                        _v1._sync_intervention_labels(
+                            env, intervention_labels, int(job.intervention)
+                        )
+                        # model_traj sidecar（关节/mode；dagger 一般不存 traj 图）
+                        recorder.record_ctrl(
+                            step=job.step,
+                            state14=job.measured,
+                            buffer_act14=job.act,
+                            guarded14=job.guarded,
+                            mode=job.mode,
+                            obs=obs,
+                        )
+                    # web jpeg 可留在 worker；OpenCV 预览必须回主线程
+                    _publish_web(obs, with_jpeg=job.with_jpeg)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[dagger/record] worker error: {exc}", flush=True)
+                finally:
+                    worker_last_job_ms = (time.monotonic() - t_job0) * 1000.0
+            finally:
+                record_q.task_done()
+
+    def _finish_tick_after_dispatch(
+        *,
+        measured: np.ndarray,
+        act: np.ndarray,
+        guarded: np.ndarray,
+        mode: str,
+        prev_cmd: np.ndarray | None,
+        t_period0: float,
+        need_obs: bool = True,  # noqa: ARG001 — kept for call-site compat
+        obs: dict | None = None,  # noqa: ARG001
+    ) -> None:
+        """【控制线程·热路径尾】关节已发出：入队录制 + 节流预览 + precise_wait。
+
+        不在本线程 get_obs/写 zarr；OpenCV 预览只用 worker 缓存帧。
+        """
+        nonlocal last_commanded, step_count, t_loop
+        nonlocal overrun_count, overrun_sum_s, overrun_max_s
+        last_commanded = np.asarray(guarded, dtype=np.float64)
+        step_count += 1
+        # 侧写交给录制线程
+        _enqueue_record_job(
+            step=step_count,
+            measured=measured,
+            act=act,
+            guarded=guarded,
+            mode=mode,
+            do_record=bool(recording),
+        )
+        # 主线程节流预览（不挡 get_obs；无缓存则跳过）
+        _maybe_preview_from_cache()
+        t_loop += dt  # 20Hz 时间轴：目标时刻 += 0.05s
+        # late>0 ⇒ 本拍已超过 50ms；precise_wait 立刻返回
+        late = time.monotonic() - t_loop
+        if late > 0.0:
+            overrun_count += 1
+            overrun_sum_s += late
+            overrun_max_s = max(overrun_max_s, late)
+        if step_count % 40 == 0:
+            track_l = track_r = step_l = step_r = float("nan")
+            if measured is not None and last_commanded is not None:
+                track_l, track_r = _arm_max_abs(last_commanded - measured)
+            if prev_cmd is not None:
+                step_l, step_r = _arm_max_abs(
+                    np.asarray(guarded) - prev_cmd
+                )
+            ov_ms = (
+                0.0
+                if overrun_count == 0
+                else 1000.0 * overrun_sum_s / float(overrun_count)
+            )
+            dj_ms = (
+                0.0
+                if dispatch_lag_n == 0
+                else 1000.0 * dispatch_lag_sum_s / float(dispatch_lag_n)
+            )
+            print(
+                f"[dagger/ctrl] step={step_count} buf={len(buffer)} "
+                f"delay={delay_tracker.pred_delay_steps} "
+                f"infers={infer_count} soft={resume_soft_left} "
+                f"mode={mode} "
+                f"dcmd L={step_l:.4f} R={step_r:.4f} "
+                f"track L={track_l:.4f} R={track_r:.4f} "
+                f"overrun n={overrun_count} avg={ov_ms:.1f}ms "
+                f"max={1000.0 * overrun_max_s:.1f}ms "
+                f"dispatch_lag avg={dj_ms:.1f}ms "
+                f"max={1000.0 * dispatch_lag_max_s:.1f}ms "
+                f"record_drop={record_drop} q={record_q.qsize()} "
+                f"w_obs={worker_last_get_obs_ms:.0f}ms "
+                f"w_job={worker_last_job_ms:.0f}ms "
+                f"cmd={_v1._fmt14(guarded)}",
+                flush=True,
+            )
+        precise_wait(t_loop)
+
+    def _hold_tick_while_waiting(
+        *,
+        mode: str,
+        prev_cmd: np.ndarray | None,
+        measured: np.ndarray | None = None,
+        t_period0: float | None = None,
+    ) -> None:
+        """Snap-hold measured/last_cmd for one control tick; record after cmd."""
+        t0 = time.monotonic() if t_period0 is None else float(t_period0)
+        if measured is None:
+            try:
+                measured = _v1.measured_state(env)
+            except Exception:  # noqa: BLE001
+                measured = (
+                    last_commanded
+                    if last_commanded is not None
+                    else np.zeros(ACTION_DIM, dtype=np.float64)
+                )
+        measured = np.asarray(measured, dtype=np.float64)
+        hold_cmd = measured
+        if last_commanded is not None and mode == "EMPTY":
+            # Empty buffer: freeze interpolator at last cmd (or measured).
+            hold_cmd = np.asarray(last_commanded, dtype=np.float64)
+        _warn_if_jump(
+            f"{mode.lower()}_hold",
+            prev_cmd=prev_cmd,
+            new_cmd=hold_cmd,
+            measured=measured,
+        )
+        _dispatch_cmd(hold_cmd, duration_s=0.0)
+        _note_dispatch_lag(t0)
+        _finish_tick_after_dispatch(
+            measured=measured,
+            act=hold_cmd,
+            guarded=hold_cmd,
+            mode=mode,
+            prev_cmd=prev_cmd,
+            t_period0=t0,
+        )
+
+    def _note_infer_progress() -> None:
+        """Track ticks since last successful integrate; warn on stall."""
+        nonlocal infer_stall_ticks, last_seen_infer_count
+        if int(infer_count) != int(last_seen_infer_count):
+            last_seen_infer_count = int(infer_count)
+            infer_stall_ticks = 0
+            return
+        infer_stall_ticks += 1
+        # ~1s / 2s / 4s at 20 Hz, then every 5s.
+        if (
+            infer_stall_ticks in {20, 40, 80}
+            or infer_stall_ticks % 100 == 0
+        ):
+            _log(
+                f"[DAgger/WARN] infer stall ticks={infer_stall_ticks} "
+                f"infers={infer_count} buf={len(buffer)} "
+                f"executing={bool(executing)} drag={bool(drag_mode)} "
+                f"epoch={action_epoch} (expect ~{inference_rate:.1f} Hz)"
+            )
 
     def _post_soft_step_limit(batches_left: int) -> float:
         """Gentler than v1: 0.05→0.55 of max_joint_step (not 0.20→1.00)."""
@@ -1250,8 +1618,25 @@ def run_dagger_v2(
                 last_cmd=prev,
             )
 
-    def _get_obs_state() -> tuple[dict, np.ndarray]:
-        obs = env.get_obs()
+    def _get_obs_state(
+        *,
+        accumulate_images: bool = True,
+        accumulate_obs: bool | None = None,
+    ) -> tuple[dict, np.ndarray]:
+        # Infer/record share obs_lock; infer must not write accumulators.
+        acc_obs = (
+            bool(accumulate_images)
+            if accumulate_obs is None
+            else bool(accumulate_obs)
+        )
+        with obs_lock:
+            try:
+                obs = env.get_obs(
+                    accumulate_images=accumulate_images,
+                    accumulate_obs=acc_obs,
+                )
+            except TypeError:
+                obs = env.get_obs()
         state = _v1.measured_state(env)
         return obs, state
 
@@ -1262,14 +1647,6 @@ def run_dagger_v2(
             rtc_prev_chunk = np.tile(
                 state_now.astype(np.float32)[None, :], (chunk_size, 1)
             )
-
-    def _record_tick(obs: dict) -> None:
-        if not recording:
-            return
-        record_pose_action(env, obs, last_rotvecs=last_rotvecs)
-        _v1._sync_intervention_labels(
-            env, intervention_labels, 1 if drag_mode else 0
-        )
 
     def _status_text() -> str:
         if motion_busy:
@@ -1310,7 +1687,10 @@ def run_dagger_v2(
                 continue
             epoch_at_start = int(action_epoch)
             try:
-                obs, state = _get_obs_state()
+                # Skip accumulator puts — record worker owns them.
+                obs, state = _get_obs_state(
+                    accumulate_images=False, accumulate_obs=False
+                )
                 with prev_chunk_lock:
                     prev = (
                         None
@@ -1339,6 +1719,13 @@ def run_dagger_v2(
                     or drag_mode
                     or motion_busy
                 ):
+                    print(
+                        f"[dagger/infer] discard rtt={rtt:.3f}s "
+                        f"epoch {epoch_at_start}→{action_epoch} "
+                        f"exec={bool(executing)} drag={bool(drag_mode)} "
+                        f"busy={bool(motion_busy)}",
+                        flush=True,
+                    )
                     continue
                 delay_tracker.update(rtt, frequency)
                 actions = np.asarray(result["actions"], dtype=np.float32)
@@ -1385,7 +1772,8 @@ def run_dagger_v2(
     def _start_episode() -> None:
         nonlocal recording, drag_mode, executing, intervention_labels, last_rotvecs
         nonlocal last_commanded, empty_streak, resume_soft_left, resume_post_soft_left
-        nonlocal soft_pure_hold_active
+        nonlocal soft_pure_hold_active, infer_stall_ticks, last_seen_infer_count
+        nonlocal reanchor_streak, flush_cooldown_left
         if motion_busy:
             _log("[DAgger] Ignore C: still returning to init")
             return
@@ -1409,6 +1797,10 @@ def run_dagger_v2(
                 )
                 executing = True
                 empty_streak = 0
+                infer_stall_ticks = 0
+                last_seen_infer_count = int(infer_count)
+                reanchor_streak = 0
+                flush_cooldown_left = 0
                 buffer.clear()
                 _reseed_prev_from_state()
                 # Same as non-dagger: no soft-hold on C (standstill onset caused
@@ -1433,12 +1825,18 @@ def run_dagger_v2(
         episode_id = env.replay_buffer.n_episodes
         if on_episode_start is not None:
             on_episode_start()
-        env.start_episode(time.time() + 0.5)
+        # 跳过实时 mp4：RGB 经 image_accumulator 进 zarr。
+        # get_obs/录图/preview 在 record worker 线程，控制环只入队 + precise_wait。
+        env.start_episode(time.time() + 0.5, record_video=False)
         recording = True
         drag_mode = False
         intervention_labels = []
         last_rotvecs = [None, None]
         empty_streak = 0
+        infer_stall_ticks = 0
+        last_seen_infer_count = int(infer_count)
+        reanchor_streak = 0
+        flush_cooldown_left = 0
         buffer.clear()
         _reseed_prev_from_state()
         try:
@@ -1455,7 +1853,7 @@ def run_dagger_v2(
         recorder.start_episode(episode_id=int(episode_id))
         _log(
             f"[DAgger] Episode {episode_id} started (policy, no soft on C; "
-            f"soft only after R)"
+            f"soft only after R; zarr RGB, no mp4)"
         )
         _diag_snapshot(
             f"C_start_ep{episode_id}",
@@ -1488,7 +1886,8 @@ def run_dagger_v2(
     def _resume_policy() -> None:
         nonlocal drag_mode, executing, last_commanded
         nonlocal resume_soft_left, resume_post_soft_left, empty_streak
-        nonlocal soft_pure_hold_active
+        nonlocal soft_pure_hold_active, infer_stall_ticks, last_seen_infer_count
+        nonlocal reanchor_streak, flush_cooldown_left
         if motion_busy:
             _log("[DAgger] Ignore R: still returning to init")
             return
@@ -1519,6 +1918,10 @@ def run_dagger_v2(
         resume_post_soft_left = int(resume_post_soft_total)
         soft_pure_hold_active = False
         empty_streak = 0
+        infer_stall_ticks = 0
+        last_seen_infer_count = int(infer_count)
+        reanchor_streak = 0
+        flush_cooldown_left = 0
         executing = True
         _log(
             f"[DAgger] Resumed policy (soft={resume_soft_left} "
@@ -1616,6 +2019,8 @@ def run_dagger_v2(
             _hold()
         except Exception as exc:  # noqa: BLE001
             _log(f"pre-save hold warning: {exc}")
+        # Finish async puts before reading accumulators / end_episode.
+        _drain_record_queue()
         n_acc = (
             len(env.action_accumulator) if env.action_accumulator is not None else 0
         )
@@ -1659,6 +2064,7 @@ def run_dagger_v2(
         if drag_mode:
             leave_drag_stay_pose(env)
             drag_mode = False
+        _drain_record_queue()
         abort_episode(env)
         recorder.discard_episode()
         recording = False
@@ -1682,6 +2088,7 @@ def run_dagger_v2(
             drag_mode = False
         if recording:
             _log("[DAgger] Quit with active episode — aborting")
+            _drain_record_queue()
             abort_episode(env)
             recorder.discard_episode()
             recording = False
@@ -1692,7 +2099,7 @@ def run_dagger_v2(
         except Exception as exc:  # noqa: BLE001
             _log(f"quit hold warning: {exc}")
 
-    def _publish_web(obs: dict) -> None:
+    def _publish_web(obs: dict, *, with_jpeg: bool = True) -> None:
         if web_state is None:
             return
         try:
@@ -1712,22 +2119,30 @@ def run_dagger_v2(
             rtt_s=float(delay_tracker.last_rtt_s),
             joints14=joints,
             prompt=prompt,
-            jpeg=obs_to_jpeg(obs),
+            jpeg=obs_to_jpeg(obs) if with_jpeg else None,
         )
 
     def _dispatch_cmd(
         guarded: np.ndarray, *, duration_s: float | None = None
     ) -> None:
-        if use_immediate:
-            # duration_s=0 → snap-hold (soft-hold / freeze). Default = one ctrl dt.
-            dur = float(dt if duration_s is None else duration_s)
-            _v1.command_joint_immediate(env, guarded, duration_s=dur)
-        else:
-            target_t = max(time.time() + 0.02, t_loop + 0.02)
-            _v1.command_joint_actions(
-                env,
-                guarded.reshape(1, -1),
-                np.asarray([target_t], dtype=np.float64),
+        """【控制线程】把本拍 14 维关节目标发给双臂（每拍一步）。"""
+        try:
+            if use_immediate:
+                # duration_s=0 → 钉住；默认 duration=dt(50ms) 在插值器上滑过去
+                dur = float(dt if duration_s is None else duration_s)
+                _v1.command_joint_immediate(env, guarded, duration_s=dur)
+            else:
+                target_t = max(time.time() + 0.02, t_loop + 0.02)
+                _v1.command_joint_actions(
+                    env,
+                    guarded.reshape(1, -1),
+                    np.asarray([target_t], dtype=np.float64),
+                )
+        except Exception as exc:  # noqa: BLE001
+            # 退出时控制器进程/SHM 队列可能已满或关闭
+            print(
+                f"[dagger] dispatch ignored: {type(exc).__name__}: {exc}",
+                flush=True,
             )
 
     # Warmup (same as eval path).
@@ -1776,6 +2191,9 @@ def run_dagger_v2(
         f"[dagger] RTC v2 async+buffer: ctrl={frequency}Hz infer={inference_rate}Hz "
         f"H={chunk_size} exec_h={exec_h} smooth={smooth} "
         f"dispatch={'tick' if use_immediate else 'schedule'} "
+        f"buf_low<{buf_low_thresh} "
+        f"flush_if_|act-meas|>={reanchor_flush_act_thresh:.2f} "
+        f"flush_cd={reanchor_flush_cooldown_ticks}ticks "
         f"out={output_dir}"
     )
     _log(
@@ -1793,15 +2211,30 @@ def run_dagger_v2(
         )
         web_state.append_log("dagger control loop ready")
 
+    # 后台线程：推理填 buffer；录制做 get_obs/zarr/preview
     infer_thread = threading.Thread(
         target=_infer_loop, name="kai0-rtc-v2-dagger-infer", daemon=True
     )
+    record_thread = threading.Thread(
+        target=_record_worker_loop,
+        name="kai0-rtc-v2-dagger-record",
+        daemon=True,
+    )
     infer_thread.start()
-    t_loop = time.monotonic()
+    record_thread.start()
+    _log(
+        f"[dagger] async record worker on "
+        f"(qsize={_DAGGER_RECORD_QSIZE}; "
+        f"get_obs/zarr on worker; OpenCV preview on ctrl thread)"
+    )
+    t_loop = time.monotonic()  # 20Hz 绝对时间轴起点
 
     try:
+        # ========== 控制线程主循环（20Hz）==========
+        # 真正「动手臂」只在 POLICY 分支的 _dispatch_cmd；其余分支只等拍/入队录制。
         while True:
-            obs = env.get_obs()
+            # 先读键再动：避免相机工作挡在下发前面
+            t_period0 = time.monotonic()
             for key in list(keys.read()) + _web_keys_from_cmds(
                 web_cmds, dagger=True
             ):
@@ -1819,38 +2252,69 @@ def run_dagger_v2(
                 elif key == "b":
                     _abort()
 
-            _publish_web(obs)
-            _v1.show_preview(obs, _status_text(), enabled=preview_enabled)
-
             if motion_busy:
+                # 回 init 中：无 episode 录制；锁外做 preview，避免长时间占 obs_lock
+                with obs_lock:
+                    try:
+                        obs = env.get_obs(
+                            accumulate_images=False, accumulate_obs=False
+                        )
+                    except TypeError:
+                        obs = env.get_obs()
+                _publish_web(obs, with_jpeg=True)
+                if preview_enabled:
+                    _v1.show_preview(
+                        obs, _status_text(), enabled=True
+                    )
                 t_loop += dt
                 precise_wait(t_loop)
                 continue
 
-            # Always record while episode is open (policy / drag / hold).
+            # Drag / HOLD 录制中：不下发策略动作，只入队；预览用 worker 缓存
             if recording and (drag_mode or not executing):
-                _record_tick(obs)
                 try:
                     measured = _v1.measured_state(env)
                 except Exception:  # noqa: BLE001
                     measured = np.zeros(ACTION_DIM, dtype=np.float64)
                 step_count += 1
-                recorder.record_ctrl(
+                _enqueue_record_job(
                     step=step_count,
-                    state14=measured,
-                    buffer_act14=measured,
-                    guarded14=measured,
+                    measured=measured,
+                    act=measured,
+                    guarded=measured,
                     mode="DRAG" if drag_mode else "HOLD",
-                    obs=obs,
+                    do_record=True,
                 )
+                _maybe_preview_from_cache()
                 t_loop += dt
+                late = time.monotonic() - t_loop
+                if late > 0.0:
+                    overrun_count += 1
+                    overrun_sum_s += late
+                    overrun_max_s = max(overrun_max_s, late)
                 precise_wait(t_loop)
                 continue
 
             if not executing:
+                # IDLE：未开 episode，同步轻量 get_obs + 主线程预览
+                with obs_lock:
+                    try:
+                        obs = env.get_obs(
+                            accumulate_images=False, accumulate_obs=False
+                        )
+                    except TypeError:
+                        obs = env.get_obs()
+                _publish_web(obs, with_jpeg=True)
+                if preview_enabled:
+                    _v1.show_preview(
+                        obs, _status_text(), enabled=True
+                    )
                 t_loop += 0.05
                 precise_wait(t_loop)
                 continue
+
+            # ---- POLICY 控制热路径：算一步 → 下发 → 入队录制 → 等下一拍 ----
+            _note_infer_progress()
 
             soft = resume_soft_left > 0
             post_soft = (not soft) and resume_post_soft_left > 0
@@ -1894,6 +2358,7 @@ def run_dagger_v2(
                         else np.zeros(ACTION_DIM, dtype=np.float64)
                     )
                 act = np.asarray(guarded, dtype=np.float64)
+                measured = act
                 ctrl_mode = "HOLD"
                 # Snap-hold: freeze interpolator at measured (no 50ms drive).
                 dispatch_duration = 0.0
@@ -1917,62 +2382,19 @@ def run_dagger_v2(
                     # Just left pure hold: drop any chunk that aged while we
                     # stood still, reseed RTC, discard in-flight infer.
                     soft_pure_hold_active = False
-                    action_epoch += 1
-                    meas_flush = _safe_measured()
-                    buffer.clear()
-                    _seed_buffer_anchor(meas_flush)
-                    _reseed_prev_from_state()
-                    empty_streak = 0
-                    _log(
-                        "[DAgger] soft-hold done; flushed buffer + reseed "
-                        "+ anchor (blend next chunk from measured)"
+                    meas_flush = _flush_stream_keep_executing(
+                        _safe_measured(), reason="soft_hold_exit"
                     )
-                    _diag_snapshot(
-                        "soft_hold_exit_flush",
+                    if soft:
+                        resume_soft_left -= 1
+                    _hold_tick_while_waiting(
+                        mode="HOLD",
+                        prev_cmd=prev_cmd_for_warn,
                         measured=meas_flush,
-                        last_cmd=prev_cmd_for_warn,
+                        t_period0=t_period0,
                     )
-                act = buffer.pop_next_action()
-                if act is None:
-                    empty_streak += 1
-                    if empty_streak in {1, 20, 50} or empty_streak % 100 == 0:
-                        print(f"[dagger] buffer empty x{empty_streak}")
-                    # Keep recording / holding pose while waiting for infer.
-                    _record_tick(obs)
-                    try:
-                        measured = _v1.measured_state(env)
-                    except Exception:  # noqa: BLE001
-                        measured = (
-                            last_commanded
-                            if last_commanded is not None
-                            else np.zeros(ACTION_DIM, dtype=np.float64)
-                        )
-                    if last_commanded is not None:
-                        _warn_if_jump(
-                            "empty_hold",
-                            prev_cmd=prev_cmd_for_warn,
-                            new_cmd=last_commanded,
-                            measured=measured,
-                        )
-                        _dispatch_cmd(last_commanded, duration_s=0.0)
-                    step_count += 1
-                    recorder.record_ctrl(
-                        step=step_count,
-                        state14=measured,
-                        buffer_act14=measured,
-                        guarded14=(
-                            last_commanded
-                            if last_commanded is not None
-                            else measured
-                        ),
-                        mode="EMPTY",
-                        obs=obs,
-                    )
-                    t_loop += dt
-                    precise_wait(t_loop)
                     continue
 
-                empty_streak = 0
                 try:
                     measured = _v1.measured_state(env)
                 except Exception:  # noqa: BLE001
@@ -1981,6 +2403,105 @@ def run_dagger_v2(
                         if last_commanded is not None
                         else np.zeros(ACTION_DIM, dtype=np.float64)
                     )
+
+                # Thin / empty buffer: freeze at measured; wait for refill.
+                if (
+                    not soft
+                    and not post_soft
+                    and len(buffer) < int(buf_low_thresh)
+                ):
+                    empty_streak += 1
+                    if (
+                        empty_streak in {1, 20, 50}
+                        or empty_streak % 100 == 0
+                    ):
+                        print(
+                            f"[dagger] buffer low "
+                            f"buf={len(buffer)}<{buf_low_thresh} "
+                            f"x{empty_streak} (hold measured)",
+                            flush=True,
+                        )
+                    _hold_tick_while_waiting(
+                        mode="LOWBUF",
+                        prev_cmd=prev_cmd_for_warn,
+                        measured=measured,
+                        t_period0=t_period0,
+                    )
+                    continue
+
+                if flush_cooldown_left > 0:
+                    flush_cooldown_left -= 1
+
+                # Peek: flush only when lagging AND next act is far from measured.
+                # Cooldown blocks back-to-back flushes (onset walk-stop loop).
+                peek = buffer.peek_actions(1)
+                peek_act = (
+                    None
+                    if peek is None
+                    else np.asarray(peek[0], dtype=np.float64)
+                )
+                anchor, reanchored, lag_l, lag_r = _policy_anchor(
+                    last_commanded, measured, reanchor_thresh=0.08
+                )
+                if not soft and reanchored and peek_act is not None:
+                    act_l, act_r = _arm_max_abs(peek_act - measured)
+                    act_err = max(act_l, act_r)
+                    if act_err >= float(reanchor_flush_act_thresh):
+                        if flush_cooldown_left > 0:
+                            reanchor_streak += 1
+                            if reanchor_streak == 1 or reanchor_streak % 20 == 0:
+                                _log(
+                                    f"[DAgger] skip flush (cooldown="
+                                    f"{flush_cooldown_left}) "
+                                    f"step={step_count} "
+                                    f"|act-meas|={act_err:.4f} "
+                                    f"— pin only"
+                                )
+                        else:
+                            reanchor_streak += 1
+                            _log(
+                                f"[DAgger/WARN] reanchor flush "
+                                f"step={step_count} lag L={lag_l:.4f} "
+                                f"R={lag_r:.4f} |act-meas|={act_err:.4f} "
+                                f">={reanchor_flush_act_thresh:.3f} "
+                                f"streak={reanchor_streak} buf={len(buffer)}"
+                            )
+                            _diag_snapshot(
+                                "reanchor_flush",
+                                measured=measured,
+                                last_cmd=prev_cmd_for_warn,
+                                act=peek_act,
+                                anchor=measured,
+                            )
+                            _flush_stream_keep_executing(
+                                measured, reason="reanchor_far_act"
+                            )
+                            _hold_tick_while_waiting(
+                                mode="REANCHOR",
+                                prev_cmd=prev_cmd_for_warn,
+                                measured=measured,
+                                t_period0=t_period0,
+                            )
+                            continue
+                    else:
+                        reanchor_streak += 1
+                elif not reanchored:
+                    reanchor_streak = 0
+
+                act = buffer.pop_next_action()
+                if act is None:
+                    empty_streak += 1
+                    if empty_streak in {1, 20, 50} or empty_streak % 100 == 0:
+                        print(f"[dagger] buffer empty x{empty_streak}")
+                    _hold_tick_while_waiting(
+                        mode="EMPTY",
+                        prev_cmd=prev_cmd_for_warn,
+                        measured=measured,
+                        t_period0=t_period0,
+                    )
+                    continue
+
+                empty_streak = 0
                 anchor, reanchored, lag_l, lag_r = _policy_anchor(
                     last_commanded, measured, reanchor_thresh=0.08
                 )
@@ -2004,7 +2525,7 @@ def run_dagger_v2(
                         _log(
                             f"[DAgger/WARN] reanchor to measured "
                             f"step={step_count} lag L={lag_l:.4f} "
-                            f"R={lag_r:.4f} (prevent open-loop cmd ratchet)"
+                            f"R={lag_r:.4f} (pin only; act not far)"
                         )
                         _diag_snapshot(
                             "reanchor",
@@ -2029,11 +2550,6 @@ def run_dagger_v2(
                 elif post_soft:
                     resume_post_soft_left -= 1
 
-            try:
-                measured = _v1.measured_state(env)
-            except Exception:  # noqa: BLE001
-                measured = np.asarray(guarded, dtype=np.float64)
-
             _warn_if_jump(
                 f"dispatch:{ctrl_mode}",
                 prev_cmd=prev_cmd_for_warn,
@@ -2041,41 +2557,38 @@ def run_dagger_v2(
                 measured=measured,
                 raw_act=None if ctrl_mode == "HOLD" else act,
             )
+            # 【控制核心】① 本拍关节指令发给机器人（每拍 1 步，不是整 chunk）
             _dispatch_cmd(guarded, duration_s=dispatch_duration)
-            last_commanded = np.asarray(guarded, dtype=np.float64)
-            _record_tick(obs)
-            step_count += 1
-            recorder.record_ctrl(
-                step=step_count,
-                state14=measured,
-                buffer_act14=act,
-                guarded14=guarded,
+            _note_dispatch_lag(t_period0)
+            # 【控制核心】② 录制入队 + precise_wait 对齐 20Hz（见 _finish_tick_after_dispatch）
+            _finish_tick_after_dispatch(
+                measured=np.asarray(measured, dtype=np.float64),
+                act=np.asarray(act, dtype=np.float64),
+                guarded=np.asarray(guarded, dtype=np.float64),
                 mode=ctrl_mode,
-                obs=obs,
+                prev_cmd=prev_cmd_for_warn,
+                t_period0=t_period0,
             )
-            if step_count % 40 == 0:
-                track_l = track_r = step_l = step_r = float("nan")
-                if measured is not None and last_commanded is not None:
-                    track_l, track_r = _arm_max_abs(last_commanded - measured)
-                if prev_cmd_for_warn is not None:
-                    step_l, step_r = _arm_max_abs(
-                        np.asarray(guarded) - prev_cmd_for_warn
-                    )
-                print(
-                    f"[dagger/ctrl] step={step_count} buf={len(buffer)} "
-                    f"delay={delay_tracker.pred_delay_steps} "
-                    f"infers={infer_count} soft={resume_soft_left} "
-                    f"mode={ctrl_mode} "
-                    f"dcmd L={step_l:.4f} R={step_r:.4f} "
-                    f"track L={track_l:.4f} R={track_r:.4f} "
-                    f"cmd={_v1._fmt14(guarded)}",
-                    flush=True,
-                )
-            t_loop += dt
-            precise_wait(t_loop)
     finally:
         stop_event.set()
+        record_stop.set()
+        try:
+            _drain_record_queue(timeout_s=3.0)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            record_q.put_nowait(None)
+        except queue.Full:
+            try:
+                record_q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                record_q.put_nowait(None)
+            except queue.Full:
+                pass
         infer_thread.join(timeout=2.0)
+        record_thread.join(timeout=3.0)
         if drag_mode:
             try:
                 leave_drag_stay_pose(env)
@@ -2089,9 +2602,26 @@ def run_dagger_v2(
             recorder.discard_episode()
             if on_episode_end is not None:
                 on_episode_end()
+        ov_ms = (
+            0.0
+            if overrun_count == 0
+            else 1000.0 * overrun_sum_s / float(overrun_count)
+        )
+        dj_ms = (
+            0.0
+            if dispatch_lag_n == 0
+            else 1000.0 * dispatch_lag_sum_s / float(dispatch_lag_n)
+        )
         print(
             f"[dagger] session: steps={step_count} infers={infer_count} "
-            f"last_delay={delay_tracker.pred_delay_steps}"
+            f"last_delay={delay_tracker.pred_delay_steps} "
+            f"overrun n={overrun_count}/{step_count} "
+            f"avg={ov_ms:.1f}ms max={1000.0 * overrun_max_s:.1f}ms "
+            f"dispatch_lag avg={dj_ms:.1f}ms "
+            f"max={1000.0 * dispatch_lag_max_s:.1f}ms "
+            f"record_drop={record_drop} "
+            f"w_obs={worker_last_get_obs_ms:.0f}ms "
+            f"w_job={worker_last_job_ms:.0f}ms"
         )
 
 
@@ -2268,7 +2798,8 @@ def run_dagger_v2(
     show_default=True,
     help=(
         "With --save-model-traj, store per-tick camera0/1/2_rgb in the zarr "
-        "(no videos/ folder)."
+        "(no videos/ folder). Ignored under --dagger (UMI zarr already stores "
+        "cameras; duplicate RGB copies on the 20 Hz thread add shake)."
     ),
 )
 def main(
@@ -2329,6 +2860,15 @@ def main(
         raise click.BadParameter("--rtc-max-guidance-weight must be positive")
     if home_duration <= 0 or init_duration <= 0:
         raise click.BadParameter("--home-duration/--init-duration must be > 0")
+    if dagger and save_model_traj and save_traj_images:
+        # UMI episode zarr already has camera*_rgb; copying again into
+        # model_traj on every ctrl tick was a dagger-vs-eval smoothness gap.
+        save_traj_images = False
+        print(
+            "[traj] dagger: model_traj RGB copies off "
+            "(UMI zarr has cameras; reduces ctrl-thread load)",
+            flush=True,
+        )
     if dagger and observe_only:
         raise click.ClickException("--dagger cannot be combined with --observe-only")
 
