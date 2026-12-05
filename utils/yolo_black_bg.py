@@ -1,16 +1,16 @@
-"""YOLO-seg foreground keep + blurred background for Kai0 eval.
+"""YOLO-seg foreground keep + background replace for Kai0 eval.
 
 Uses Ultralytics YOLO11s-seg weights trained for ``clothes`` / ``robot_arm``.
 At inference, pixels outside the (dilated, feathered) foreground mask are
-replaced by a Gaussian-blurred copy of the frame; clothes and robot-arm
-pixels stay sharp.
+replaced by either a Gaussian-blurred copy of the frame (``bg_mode='blur'``)
+or solid black (``bg_mode='black'``); clothes and robot-arm pixels stay sharp.
 """
 
 from __future__ import annotations
 
 import warnings
 from pathlib import Path
-from typing import Sequence
+from typing import Literal, Sequence
 
 import cv2
 import numpy as np
@@ -22,14 +22,11 @@ POLICY_IMAGE_KEYS = (
     "observation.images.hand_left",
     "observation.images.hand_right",
 )
+BgMode = Literal["blur", "black"]
 
 
 class YoloBlackBgPreprocessor:
-    """Segment clothes/robot_arm and composite over a blurred background.
-
-    Class name kept for compatibility with the RTC YOLO eval script; behavior
-    is blurred-BG (not solid black).
-    """
+    """Segment clothes/robot_arm and composite over blur or solid-black BG."""
 
     def __init__(
         self,
@@ -39,15 +36,20 @@ class YoloBlackBgPreprocessor:
         conf: float = 0.25,
         dilate: int = 3,
         feather_sigma: float = 1.2,
+        bg_mode: BgMode = "blur",
         bg_blur_sigma: float = 7.0,
         imgsz: int = 640,
         warn_empty: bool = True,
     ) -> None:
+        mode = str(bg_mode).lower().strip()
+        if mode not in ("blur", "black"):
+            raise ValueError(f"bg_mode must be 'blur' or 'black', got {bg_mode!r}")
         self.weights = Path(weights).expanduser().resolve()
         self.device = device
         self.conf = float(conf)
         self.dilate = int(dilate)
         self.feather_sigma = float(feather_sigma)
+        self.bg_mode: BgMode = mode  # type: ignore[assignment]
         self.bg_blur_sigma = float(bg_blur_sigma)
         self.imgsz = int(imgsz)
         self.warn_empty = bool(warn_empty)
@@ -73,7 +75,7 @@ class YoloBlackBgPreprocessor:
             from ultralytics import YOLO
         except ImportError as exc:  # pragma: no cover
             raise ImportError(
-                "ultralytics is required for YOLO blur-bg preprocess. "
+                "ultralytics is required for YOLO bg preprocess. "
                 "Install with: pip install ultralytics"
             ) from exc
         self._model = YOLO(str(self.weights))
@@ -95,7 +97,8 @@ class YoloBlackBgPreprocessor:
 
                 if not torch.cuda.is_available():
                     warnings.warn(
-                        f"YOLO blur-bg: {self.device} unavailable; falling back to cpu",
+                        f"YOLO bg ({self.bg_mode}): {self.device} unavailable; "
+                        "falling back to cpu",
                         stacklevel=2,
                     )
                     self.device = "cpu"
@@ -113,7 +116,9 @@ class YoloBlackBgPreprocessor:
             raise ValueError(f"expected HxWx3 RGB uint8, got shape={arr.shape} dtype={arr.dtype}")
         return np.ascontiguousarray(arr)
 
-    def _blur_bg(self, img: np.ndarray) -> np.ndarray:
+    def _make_bg(self, img: np.ndarray) -> np.ndarray:
+        if self.bg_mode == "black":
+            return np.zeros_like(img)
         sigma = max(0.1, float(self.bg_blur_sigma))
         return cv2.GaussianBlur(img, (0, 0), sigmaX=sigma, sigmaY=sigma)
 
@@ -174,11 +179,17 @@ class YoloBlackBgPreprocessor:
         for idx, (rgb, result) in enumerate(zip(rgb_list, results, strict=True)):
             h, w = rgb.shape[:2]
             keep = self._masks_from_result(result, h, w)
-            bg = self._blur_bg(rgb)
+            bg = self._make_bg(rgb)
             if not keep.any():
                 if self.warn_empty and not self._empty_warned:
+                    empty_msg = (
+                        "fully black frame"
+                        if self.bg_mode == "black"
+                        else "fully blurred frame"
+                    )
                     warnings.warn(
-                        "YOLO blur-bg: no clothes/robot_arm mask; outputting fully blurred frame",
+                        f"YOLO {self.bg_mode}-bg: no clothes/robot_arm mask; "
+                        f"outputting {empty_msg}",
                         stacklevel=2,
                     )
                     self._empty_warned = True
@@ -195,6 +206,7 @@ class YoloBlackBgPreprocessor:
             if dump_batch:
                 assert self._debug_dir is not None
                 stem = self._debug_dir / f"frame{dump_i:02d}_view{idx}"
+                suffix = "blackbg" if self.bg_mode == "black" else "blurbg"
                 cv2.imwrite(str(stem) + "_rgb.jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
                 cv2.imwrite(str(stem) + "_mask.png", (keep.astype(np.uint8) * 255))
                 cv2.imwrite(
@@ -202,7 +214,7 @@ class YoloBlackBgPreprocessor:
                     (np.clip(alpha[..., 0], 0, 1) * 255).astype(np.uint8),
                 )
                 cv2.imwrite(
-                    str(stem) + "_blurbg.jpg", cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
+                    str(stem) + f"_{suffix}.jpg", cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
                 )
         if dump_batch:
             self._debug_left -= 1
@@ -210,7 +222,7 @@ class YoloBlackBgPreprocessor:
         return outs
 
     def apply_to_policy_payload(self, payload: dict) -> dict:
-        """In-place replace policy image keys with blur-bg versions."""
+        """In-place replace policy image keys with bg-processed versions."""
         keys = [k for k in POLICY_IMAGE_KEYS if k in payload]
         if not keys:
             return payload

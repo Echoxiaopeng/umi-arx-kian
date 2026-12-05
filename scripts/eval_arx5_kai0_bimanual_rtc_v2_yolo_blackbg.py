@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Kai0 ARX5 bimanual eval — RTC v2 + YOLO blurred-background preprocess.
+"""Kai0 ARX5 bimanual eval — RTC v2 + YOLO background preprocess.
 
 Copy of ``eval_arx5_kai0_bimanual_rtc_v2.py`` that runs YOLO11s-seg on the three
-policy RGB views (clothes / robot_arm), keeps those pixels sharp, and blurs the
-background before sending the observation to pi05.
+policy RGB views (clothes / robot_arm), keeps those pixels sharp, and replaces
+the background with either Gaussian blur (default) or solid black
+(``--yolo-bg-mode``) before sending the observation to pi05.
 
 Original RTC v2 script is unchanged. Policy server must still be started with
 ``--rtc``.
@@ -118,6 +119,7 @@ _MASKED_PREVIEW_LOCK = threading.Lock()
 # Latest masked RGB HxWx3 for camera{0,1,2}_rgb (filled by infer/warmup).
 _MASKED_PREVIEW: dict[str, np.ndarray] | None = None
 _SHOW_MASKED_PREVIEW = True
+_YOLO_BG_MODE = "blur"
 
 _POLICY_KEY_TO_CAMERA = {
     "observation.images.top_head": "camera1_rgb",
@@ -162,11 +164,12 @@ def obs_with_yolo_preview(obs: dict) -> dict:
 
 
 def show_yolo_preview(obs: dict, status: str, *, enabled: bool) -> None:
-    """OpenCV mosaic of YOLO black-bg cams (falls back to raw if cache empty)."""
+    """OpenCV mosaic of YOLO-processed cams (falls back to raw if cache empty)."""
     if not enabled:
         return
     view_obs = obs_with_yolo_preview(obs)
-    label = status if not _SHOW_MASKED_PREVIEW else f"YOLO-BLUR {status}"
+    tag = f"YOLO-{_YOLO_BG_MODE.upper()}"
+    label = status if not _SHOW_MASKED_PREVIEW else f"{tag} {status}"
     views = []
     for index in (0, 1, 2):
         key = f"camera{index}_rgb"
@@ -187,7 +190,7 @@ def show_yolo_preview(obs: dict, status: str, *, enabled: bool) -> None:
         2,
         cv2.LINE_AA,
     )
-    cv2.imshow("Kai0 YOLO blur-bg", canvas[..., ::-1])
+    cv2.imshow(f"Kai0 YOLO {_YOLO_BG_MODE}-bg", canvas[..., ::-1])
     cv2.pollKey()
 
 
@@ -2928,14 +2931,21 @@ def run_dagger_v2(
     "--yolo-black-bg/--no-yolo-black-bg",
     default=True,
     show_default=True,
-    help="Run YOLO seg and blur non-clothes/arm background (legacy flag name).",
+    help="Enable YOLO seg background replace (legacy flag name).",
+)
+@click.option(
+    "--yolo-bg-mode",
+    type=click.Choice(["blur", "black"], case_sensitive=False),
+    default="blur",
+    show_default=True,
+    help="Background outside clothes/robot_arm: blur or solid black.",
 )
 @click.option(
     "--yolo-bg-blur-sigma",
     default=7.0,
     type=float,
     show_default=True,
-    help="Gaussian sigma for background blur outside clothes/robot_arm mask.",
+    help="Gaussian sigma when --yolo-bg-mode=blur.",
 )
 @click.option(
     "--yolo-weights",
@@ -2959,14 +2969,14 @@ def run_dagger_v2(
 @click.option(
     "--yolo-debug-dir",
     default=None,
-    help="If set, dump first few RGB/mask/blur-bg triples under this directory.",
+    help="If set, dump first few RGB/mask/processed triples under this directory.",
 )
 @click.option(
     "--yolo-show-masked/--no-yolo-show-masked",
     default=True,
     show_default=True,
     help=(
-        "Show YOLO blur-bg cameras on the web dashboard / OpenCV preview "
+        "Show YOLO-processed cameras on the web dashboard / OpenCV preview "
         "(uses latest infer-time masks)."
     ),
 )
@@ -3014,6 +3024,7 @@ def main(
     save_model_traj: bool,  # noqa: FBT001
     save_traj_images: bool,  # noqa: FBT001
     yolo_black_bg: bool,  # noqa: FBT001
+    yolo_bg_mode: str,
     yolo_bg_blur_sigma: float,
     yolo_weights: str,
     yolo_device: str,
@@ -3048,7 +3059,8 @@ def main(
         raise click.ClickException("--dagger cannot be combined with --observe-only")
     if yolo_conf <= 0 or yolo_conf > 1:
         raise click.BadParameter("--yolo-conf must be in (0, 1]")
-    if yolo_bg_blur_sigma <= 0:
+    yolo_bg_mode = str(yolo_bg_mode).lower().strip()
+    if yolo_bg_mode == "blur" and yolo_bg_blur_sigma <= 0:
         raise click.BadParameter("--yolo-bg-blur-sigma must be > 0")
 
     log_path = Path(log_file)
@@ -3060,14 +3072,16 @@ def main(
     camera_order = _v1.parse_pair(camera_reorder, "--camera-reorder")
     max_joint_step = float(max_joint_speed) / float(frequency)
 
-    global _SHOW_MASKED_PREVIEW
+    global _SHOW_MASKED_PREVIEW, _YOLO_BG_MODE
     _SHOW_MASKED_PREVIEW = bool(yolo_show_masked and yolo_black_bg)
+    _YOLO_BG_MODE = yolo_bg_mode
 
     if yolo_black_bg:
         yolo_preproc = YoloBlackBgPreprocessor(
             weights=yolo_weights,
             device=yolo_device,
             conf=float(yolo_conf),
+            bg_mode=yolo_bg_mode,  # type: ignore[arg-type]
             bg_blur_sigma=float(yolo_bg_blur_sigma),
         )
         if yolo_debug_dir:
@@ -3079,19 +3093,23 @@ def main(
         # Eager load so missing weights / ultralytics fail before robot motion.
         yolo_preproc._lazy_load()
         install_yolo_policy_observation_patch(yolo_preproc)
-        print(
-            f"[yolo] blur-bg ON weights={yolo_preproc.weights} "
-            f"device={yolo_device} conf={yolo_conf} "
+        extra = (
             f"bg_blur_sigma={yolo_bg_blur_sigma}"
+            if yolo_bg_mode == "blur"
+            else "solid black"
+        )
+        print(
+            f"[yolo] {yolo_bg_mode}-bg ON weights={yolo_preproc.weights} "
+            f"device={yolo_device} conf={yolo_conf} {extra}"
         )
         if _SHOW_MASKED_PREVIEW:
             print(
-                "[yolo] live preview shows blur-bg cams "
-                "(dashboard / OpenCV window 'Kai0 YOLO blur-bg')"
+                f"[yolo] live preview shows {yolo_bg_mode}-bg cams "
+                f"(dashboard / OpenCV window 'Kai0 YOLO {yolo_bg_mode}-bg')"
             )
     else:
         install_yolo_policy_observation_patch(None)
-        print("[yolo] blur-bg OFF (--no-yolo-black-bg)")
+        print("[yolo] bg preprocess OFF (--no-yolo-black-bg)")
 
     print(f"Connecting to policy server ws://{policy_ip}:{policy_port}")
     policy = WebsocketClientPolicy(
@@ -3201,6 +3219,7 @@ def main(
         "policy_ip": policy_ip,
         "policy_port": int(policy_port),
         "yolo_black_bg": bool(yolo_black_bg),
+        "yolo_bg_mode": str(yolo_bg_mode),
         "yolo_bg_blur_sigma": float(yolo_bg_blur_sigma),
         "yolo_weights": str(yolo_weights),
         "yolo_device": str(yolo_device),

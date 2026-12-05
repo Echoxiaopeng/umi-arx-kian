@@ -81,6 +81,8 @@ D435 画面预处理（训练 / 推理必须一致）
   已保存 episode（改写 zarr + videos + 可选 intervention sidecar）。
   支持打开 LeRobot v2.1（meta/info.json）并原地裁剪 parquet/视频；
   zarr 页可「转换为 LeRobot」（默认旁路 {dir}_lerobot，带进度）。
+  可多选 episode 复制到旁路新数据集（默认 {dir}_subset，含 videos；
+  zarr / LeRobot 均可）。
   快捷键默认: 1 = 标起点, 2 = 标终点, Space = 应用裁剪（右上角 ⚙ 设置可改）。
   若目录含 intervention/（DAgger），可一键拆出人工示教（去首尾静止）与纯模型
   子集到旁边的 {name}_human / {name}_policy（也可用 scripts/extract_dagger_split.py）。
@@ -3086,6 +3088,183 @@ def handle_convert_lerobot_web_cmd(
     return False
 
 
+def schedule_copy_episodes(
+    src_dir: str | Path,
+    *,
+    episode_ids: list[int],
+    out_dir: str | Path,
+    overwrite: bool = False,
+    web_state=None,
+    done_mode: str = "VIEW",
+) -> bool:
+    """后台把所选 episode 复制到新数据集目录。"""
+    from modules.copy_episodes import copy_episodes_to_dataset, default_subset_out_dir
+
+    src = Path(src_dir).expanduser().resolve()
+    dst = (
+        Path(out_dir).expanduser().resolve()
+        if out_dir
+        else default_subset_out_dir(src)
+    )
+    ids = [int(x) for x in episode_ids]
+    if not ids:
+        msg = "未选择任何 episode"
+        print(msg)
+        if web_state is not None:
+            web_state.update(message=msg)
+        return False
+
+    if not _DELETE_LOCK.acquire(blocking=False):
+        msg = "正在处理数据（删除/裁剪/复制），请稍候…"
+        print(msg)
+        if web_state is not None:
+            web_state.update(message=msg)
+        return False
+
+    if web_state is not None:
+        web_state.update(
+            mode="DELETING",
+            deleting=True,
+            delete_pending=None,
+            delete_progress={
+                "phase": "copy",
+                "frac": 0.0,
+                "message": f"复制 {len(ids)} ep → {dst}…",
+                "n_keys": len(ids),
+            },
+            message=f"复制 {len(ids)} ep → {dst}…",
+        )
+
+    def _on_progress(info: dict) -> None:
+        if web_state is None or not isinstance(info, dict):
+            return
+        payload = dict(info)
+        msg = str(payload.get("message") or "复制中…")
+        web_state.update(
+            mode="DELETING",
+            deleting=True,
+            delete_progress=payload,
+            message=msg,
+        )
+
+    def _worker() -> None:
+        ok = False
+        err = ""
+        result = None
+        try:
+            print(
+                f"[copy-episodes] {src} → {dst} "
+                f"ids={ids} overwrite={overwrite}"
+            )
+            result = copy_episodes_to_dataset(
+                src,
+                dst,
+                ids,
+                overwrite=bool(overwrite),
+                progress_cb=_on_progress,
+            )
+            ok = True
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc)
+            print(f"[copy-episodes] failed: {exc}")
+            ok = False
+        finally:
+            if web_state is not None:
+                if ok and isinstance(result, dict):
+                    n_ep = int(result.get("n_episodes") or 0)
+                    n_steps = int(
+                        result.get("n_steps")
+                        or result.get("n_frames")
+                        or 0
+                    )
+                    msg = (
+                        f"复制完成 · {n_ep} ep / {n_steps} steps → {dst}"
+                    )
+                    missing = result.get("missing_videos") or []
+                    if missing:
+                        msg += f" · 缺视频 ep{missing}"
+                else:
+                    msg = f"复制失败: {err}" if err else "复制失败"
+                web_state.update(
+                    mode=done_mode,
+                    deleting=False,
+                    delete_pending=None,
+                    delete_progress=None,
+                    message=msg,
+                )
+            _DELETE_LOCK.release()
+
+    threading.Thread(
+        target=_worker, name="copy-episodes", daemon=True
+    ).start()
+    return True
+
+
+def handle_copy_episodes_web_cmd(
+    web_state,
+    cmd: dict,
+    *,
+    done_mode: str = "VIEW",
+) -> bool:
+    """处理 copy_episodes_request / copy_episodes_confirm。"""
+    from modules.copy_episodes import default_subset_out_dir
+
+    action = cmd.get("action")
+    env = web_state.env if web_state is not None else None
+    if env is None:
+        if web_state is not None:
+            web_state.update(message="尚未加载数据目录")
+        return False
+    src = Path(env.output_dir)
+
+    raw_ids = cmd.get("episode_ids") or []
+    try:
+        episode_ids = [int(x) for x in raw_ids]
+    except (TypeError, ValueError):
+        episode_ids = []
+    if not episode_ids:
+        if web_state is not None:
+            web_state.update(message="未选择任何 episode")
+        return False
+
+    out_raw = cmd.get("out_dir") or str(default_subset_out_dir(src))
+    overwrite = bool(cmd.get("overwrite", False))
+
+    if action == "copy_episodes_request":
+        if is_delete_busy():
+            if web_state is not None:
+                web_state.update(message="正在处理数据，请稍候…")
+            return False
+        if web_state is not None:
+            web_state.update(
+                message=(
+                    f"confirm copy {len(episode_ids)} ep → {out_raw}"
+                ),
+            )
+        print(
+            f"Confirm copy {len(episode_ids)} ep from {src} → {out_raw}? "
+            f"(web Yes)"
+        )
+        return True
+
+    if action == "copy_episodes_confirm":
+        if is_delete_busy():
+            if web_state is not None:
+                web_state.update(message="正在处理数据，请稍候…")
+            return False
+        return bool(
+            schedule_copy_episodes(
+                src,
+                episode_ids=episode_ids,
+                out_dir=out_raw,
+                overwrite=overwrite,
+                web_state=web_state,
+                done_mode=done_mode,
+            )
+        )
+    return False
+
+
 def schedule_convert_batch_to_lerobot(
     sources: list[str | Path],
     *,
@@ -4592,6 +4771,14 @@ def run_viewer_only(
                     )
                     continue
                 if action in (
+                    "copy_episodes_request",
+                    "copy_episodes_confirm",
+                ):
+                    handle_copy_episodes_web_cmd(
+                        web_state, cmd, done_mode="VIEW"
+                    )
+                    continue
+                if action in (
                     "convert_batch_request",
                     "convert_batch_confirm",
                 ):
@@ -4943,6 +5130,14 @@ def run_web_hub(
                     "convert_lerobot_confirm",
                 ):
                     handle_convert_lerobot_web_cmd(
+                        web_state, cmd, done_mode="VIEW"
+                    )
+                    continue
+                if action in (
+                    "copy_episodes_request",
+                    "copy_episodes_confirm",
+                ):
+                    handle_copy_episodes_web_cmd(
                         web_state, cmd, done_mode="VIEW"
                     )
                     continue
@@ -5837,6 +6032,18 @@ def run_collect_session(
                             "convert_lerobot_confirm",
                         ):
                             handle_convert_lerobot_web_cmd(
+                                web_state,
+                                cmd,
+                                done_mode=(
+                                    "READY" if no_zero_force else "IDLE"
+                                ),
+                            )
+                            continue
+                        if action in (
+                            "copy_episodes_request",
+                            "copy_episodes_confirm",
+                        ):
+                            handle_copy_episodes_web_cmd(
                                 web_state,
                                 cmd,
                                 done_mode=(

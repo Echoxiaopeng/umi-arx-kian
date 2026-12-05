@@ -1,4 +1,13 @@
 {
   "version": 1,
-  "remotes": []
+  "remotes": [
+    {
+      "dest": "kian@112.91.138.78:/data3/kian_workspace/kai0/data/FlattenFoldClothes",
+      "label": ""
+    },
+    {
+      "dest": "kian@58.251.254.222:/home/kian/kai0/data/FlattenFold/fold_clothes",
+      "label": ""
+    }
+  ]
 }

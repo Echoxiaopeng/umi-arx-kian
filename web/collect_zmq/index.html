@@ -1409,13 +1409,35 @@
       cursor: pointer;
       border: 1px solid transparent;
       font-size: 0.82rem;
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
     }
     .ep-list li:hover { background: var(--hover); }
     .ep-list li.active {
       border-color: var(--accent);
       background: var(--active);
     }
+    .ep-list li .ep-check {
+      margin-top: 2px;
+      flex: 0 0 auto;
+      cursor: pointer;
+    }
+    .ep-list li .ep-body { flex: 1 1 auto; min-width: 0; }
     .ep-list .meta { color: var(--muted); font-size: 0.75rem; }
+    .ep-select-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 4px 0 2px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .ep-select-bar button {
+      padding: 2px 8px;
+      font-size: 0.75rem;
+    }
     .viewer-main {
       display: flex;
       flex-direction: column;
@@ -2311,11 +2333,27 @@
       </div>
     </div>
 
+    <div class="modal-bg" id="copyEpisodesModal">
+      <div class="modal">
+        <h3>复制所选 Episode？</h3>
+        <p id="copyEpisodesText">将把勾选的 episode 复制到新数据集。</p>
+        <div class="btns">
+          <button id="copyEpisodesYes" class="ok">确认复制</button>
+          <button id="copyEpisodesNo">取消</button>
+        </div>
+      </div>
+    </div>
+
     <div class="panel grow" id="episodePanel">
       <h2>Episode viewer</h2>
       <div class="viewer" id="vizLayout">
         <div class="ep-side">
           <div class="viz-side-label">Episodes</div>
+          <div class="ep-select-bar" id="epSelectBar">
+            <button type="button" id="btnEpSelectAll" title="勾选全部 episode">全选</button>
+            <button type="button" id="btnEpSelectClear" title="清除勾选">清除</button>
+            <span id="epCheckedLabel">已选 0</span>
+          </div>
           <ul class="ep-list" id="epList"></ul>
           <div class="btns" style="margin-top:8px;flex:0 0 auto">
             <button id="btnRefresh">Refresh</button>
@@ -2424,7 +2462,7 @@
             <button type="button" class="fold-toggle" id="vizToolsFoldToggle" aria-expanded="false" title="展开 / 折叠数据工具">
               <span class="fold-chevron">▸</span>
               <strong>数据工具</strong>
-              <span class="msg" id="vizToolsHint">裁剪 · 转换 · DAgger</span>
+              <span class="msg" id="vizToolsHint">裁剪 · 复制 · 转换 · DAgger</span>
             </button>
             <div class="fold-body" id="vizToolsFoldBody">
               <div class="btns" style="margin-top:8px;flex-wrap:wrap">
@@ -2503,6 +2541,28 @@
                   </div>
                   <div class="btns" style="margin-top:8px;flex-wrap:wrap">
                     <button id="btnConvertLerobot" type="button" class="primary" title="把当前 zarr 转成 LeRobot v2.1">转换为 LeRobot</button>
+                  </div>
+                </div>
+              </div>
+              <div id="copyEpisodesBox" class="fold-box" style="display:none">
+                <button type="button" class="fold-toggle" id="copyEpisodesFoldToggle" aria-expanded="false" title="展开 / 折叠">
+                  <span class="fold-chevron">▸</span>
+                  <strong>复制所选 Episode</strong>
+                  <span class="msg" id="copyEpisodesHint">勾选 checkbox（或用当前高亮）→ 旁路新数据集</span>
+                </button>
+                <div class="fold-body" id="copyEpisodesFoldBody">
+                  <div class="path-row" style="margin-top:4px">
+                    <label>输出目录</label>
+                    <input id="copyEpisodesOut" type="text" style="flex:1;min-width:180px" placeholder="{dir}_subset" />
+                  </div>
+                  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px">
+                    <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;color:var(--muted)">
+                      <input id="copyEpisodesOverwrite" type="checkbox" /> 覆盖已有输出
+                    </label>
+                    <span class="msg" id="copyEpisodesCountLabel">已选 0</span>
+                  </div>
+                  <div class="btns" style="margin-top:8px;flex-wrap:wrap">
+                    <button id="btnCopyEpisodes" type="button" class="primary" disabled title="把勾选的 episode 复制到新目录；若未勾选则用当前高亮那条">复制所选</button>
                   </div>
                 </div>
               </div>
@@ -2801,6 +2861,7 @@
     const $ = (id) => document.getElementById(id);
     let status = {};
     let selectedEp = null; // number | 'live' | null
+    let checkedEps = new Set(); // multi-select for copy subset
     let series = null;
     let playing = false;
     let playTimer = null;
@@ -2817,6 +2878,7 @@
     let pendingTrim = null; // {episode_id, start, end}
     let pendingDagger = null; // {what, human_out, policy_out, overwrite, trim_still}
     let pendingConvert = null; // {out_dir, fps, prompt, overwrite}
+    let pendingCopy = null; // {episode_ids, out_dir, overwrite}
     let pendingEndGrip = null; // {scope, episode_id, grip_idx, window_s}
     let pendingMerge = null; // {sources, out_dir, out_name, overwrite}
     let mergeSources = []; // string paths
@@ -5319,6 +5381,96 @@
       return p + "_lerobot";
     }
 
+    function defaultSubsetOutPath(srcPath) {
+      const p = String(srcPath || "").replace(/\/+$/, "");
+      if (!p) return "";
+      return p + "_subset";
+    }
+
+    function sortedCheckedEpisodeIds() {
+      return Array.from(checkedEps)
+        .map((x) => Number(x))
+        .filter((x) => Number.isFinite(x))
+        .sort((a, b) => a - b);
+    }
+
+    function syncCheckedEpLabels() {
+      const n = checkedEps.size;
+      const curOk =
+        selectedEp != null &&
+        selectedEp !== "live" &&
+        Number.isFinite(Number(selectedEp));
+      let text = `已选 ${n}`;
+      if (n <= 0 && curOk) {
+        text = `已选 0 · 将用当前 Ep ${selectedEp}`;
+      }
+      if ($("epCheckedLabel")) $("epCheckedLabel").textContent = text;
+      if ($("copyEpisodesCountLabel")) {
+        $("copyEpisodesCountLabel").textContent = text;
+      }
+      const busy = !!(status.mode === "DELETING" || status.deleting);
+      if ($("btnCopyEpisodes")) {
+        // 有勾选，或至少有一条当前高亮 episode，即可点（避免 disabled 无反馈）
+        $("btnCopyEpisodes").disabled = busy || (n <= 0 && !curOk);
+      }
+    }
+
+    function setEpisodeChecked(id, on) {
+      const eid = Number(id);
+      if (!Number.isFinite(eid)) return;
+      if (on) checkedEps.add(eid);
+      else checkedEps.delete(eid);
+      const li = document.querySelector(`#epList li[data-id="${eid}"]`);
+      if (li) {
+        const cb = li.querySelector(".ep-check");
+        if (cb) cb.checked = !!on;
+      }
+      syncCheckedEpLabels();
+      syncCopyEpisodesUi(status);
+    }
+
+    function selectAllEpisodes() {
+      const eps = browseEpisodes || [];
+      eps.forEach((ep) => {
+        const eid = Number(ep.id);
+        if (Number.isFinite(eid)) checkedEps.add(eid);
+      });
+      document.querySelectorAll("#epList li .ep-check").forEach((cb) => {
+        cb.checked = true;
+      });
+      syncCheckedEpLabels();
+      syncCopyEpisodesUi(status);
+    }
+
+    function clearCheckedEpisodes() {
+      checkedEps.clear();
+      document.querySelectorAll("#epList li .ep-check").forEach((cb) => {
+        cb.checked = false;
+      });
+      syncCheckedEpLabels();
+      syncCopyEpisodesUi(status);
+    }
+
+    function syncCopyEpisodesUi(s) {
+      const box = $("copyEpisodesBox");
+      if (!box) return;
+      const show =
+        !!(s && s.viewer_only) &&
+        !hubMode &&
+        !!String(s.output_dir || "").trim() &&
+        !!String((s && s.dataset_format) || "").trim();
+      box.style.display = show ? "" : "none";
+      if (!show) {
+        syncCheckedEpLabels();
+        return;
+      }
+      const def = defaultSubsetOutPath(s.output_dir);
+      if ($("copyEpisodesOut") && !$("copyEpisodesOut").dataset.touched) {
+        $("copyEpisodesOut").value = def;
+      }
+      syncCheckedEpLabels();
+    }
+
     function syncDatasetFormatBadge(s) {
       const el = $("datasetFormatBadge");
       if (!el) return;
@@ -5353,6 +5505,79 @@
       }
       const busy = !!(s.mode === "DELETING" || s.deleting);
       if ($("btnConvertLerobot")) $("btnConvertLerobot").disabled = busy;
+    }
+
+    function resolveCopyEpisodeIds() {
+      const ids = sortedCheckedEpisodeIds();
+      if (ids.length) return ids;
+      if (
+        selectedEp != null &&
+        selectedEp !== "live" &&
+        Number.isFinite(Number(selectedEp))
+      ) {
+        return [Number(selectedEp)];
+      }
+      return [];
+    }
+
+    function openCopyEpisodesConfirm() {
+      if (status.mode === "DELETING" || status.deleting) {
+        setMsg("正在处理数据，请稍候…", { stickyMs: 4000, force: true });
+        return;
+      }
+      const ids = resolveCopyEpisodeIds();
+      if (!ids.length) {
+        setMsg("请先勾选左侧 episode（checkbox），或点选一条后再复制", {
+          stickyMs: 6000,
+          force: true,
+        });
+        return;
+      }
+      // 确保折叠区展开，避免用户以为点了没反应
+      const tools = $("vizToolsBox");
+      if (tools && !tools.classList.contains("open")) {
+        tools.classList.add("open");
+        const tbtn = $("vizToolsFoldToggle");
+        if (tbtn) tbtn.setAttribute("aria-expanded", "true");
+      }
+      const box = $("copyEpisodesBox");
+      if (box && !box.classList.contains("open")) {
+        box.classList.add("open");
+        const cbtn = $("copyEpisodesFoldToggle");
+        if (cbtn) cbtn.setAttribute("aria-expanded", "true");
+      }
+      const outDir =
+        ($("copyEpisodesOut") && $("copyEpisodesOut").value.trim()) ||
+        defaultSubsetOutPath(status.output_dir);
+      const overwrite = !!(
+        $("copyEpisodesOverwrite") && $("copyEpisodesOverwrite").checked
+      );
+      pendingCopy = {
+        episode_ids: ids,
+        out_dir: outDir,
+        overwrite,
+      };
+      const usedFallback = checkedEps.size === 0;
+      const preview =
+        ids.length <= 12
+          ? ids.join(", ")
+          : ids.slice(0, 12).join(", ") + ` …(+${ids.length - 12})`;
+      if ($("copyEpisodesText")) {
+        $("copyEpisodesText").textContent =
+          `从 ${status.output_dir || "当前目录"} 复制 ${ids.length} 条 episode → ${outDir}\n` +
+          `所选: ${preview}` +
+          (usedFallback ? "（当前高亮，未勾选 checkbox）" : "") +
+          `\n` +
+          (overwrite ? "将覆盖已有输出目录。" : "若输出目录已存在会失败（可勾选覆盖）。");
+      }
+      if ($("copyEpisodesModal")) $("copyEpisodesModal").classList.add("show");
+      setMsg(`确认复制 ${ids.length} ep → ${outDir}？`, {
+        stickyMs: 8000,
+        force: true,
+      });
+      postCmd("copy_episodes_request", pendingCopy).catch((e) =>
+        setMsg(e.message, { stickyMs: 8000, force: true })
+      );
     }
 
     function defaultMergeOutPath(sources, name) {
@@ -5757,10 +5982,13 @@
       const dirChanged = !!(dir && lastOutputDir && dir !== lastOutputDir);
       if (dirChanged) {
         selectedEp = null;
+        checkedEps.clear();
         series = null;
         stopPlay();
         $("btnDelete").disabled = true;
         resetConvertPathInputs();
+        resetCopyPathInputs();
+        syncCheckedEpLabels();
         if ($("viewerMsg")) {
           $("viewerMsg").textContent = "Select an episode to scrub";
         }
@@ -5808,11 +6036,19 @@
       }
     }
 
+    function resetCopyPathInputs() {
+      if ($("copyEpisodesOut")) {
+        delete $("copyEpisodesOut").dataset.touched;
+        $("copyEpisodesOut").value = "";
+      }
+    }
+
     async function loadDatasetPath(path) {
       const p = (path || "").trim();
       setMsg(p ? `正在加载 ${p}…` : "正在加载默认目录…");
       stopPlay();
       selectedEp = null;
+      checkedEps.clear();
       series = null;
       if ($("datasetPathLabel") && $("datasetPathLabel").tagName === "INPUT") {
         delete $("datasetPathLabel").dataset.touched;
@@ -5820,6 +6056,8 @@
       }
       resetDaggerPathInputs();
       resetConvertPathInputs();
+      resetCopyPathInputs();
+      syncCheckedEpLabels();
       try {
         await postCmd("load_dataset", { path: p });
         await new Promise((r) => setTimeout(r, 150));
@@ -6101,6 +6339,7 @@
       syncDatasetPathLabel(s);
       syncDaggerSplitUi(s);
       syncConvertLerobotUi(s);
+      syncCopyEpisodesUi(s);
       syncMergeLerobotUi(s);
       syncDatasetFormatBadge(s);
       syncEndGripTrimUi(s);
@@ -6351,14 +6590,24 @@
       const eps = episodes || [];
       const sig = episodeListSignature(eps);
       const keep = selectedEp;
-      // 列表内容没变：只更新 active，不要重建 DOM（否则 scrollTop 被清掉，scrub 时列表乱跳）
+      const validIds = new Set(
+        eps.map((ep) => Number(ep.id)).filter((x) => Number.isFinite(x))
+      );
+      // drop checks that no longer exist after delete/renumber
+      for (const id of Array.from(checkedEps)) {
+        if (!validIds.has(Number(id))) checkedEps.delete(id);
+      }
+      // 列表内容没变：只更新 active / checkbox，不要重建 DOM（否则 scrollTop 被清掉）
       if (!force && sig === lastEpListSig && ul.children.length === eps.length) {
         ul.querySelectorAll("li").forEach((li) => {
           const id = Number(li.dataset.id);
           const on =
             keep != null && keep !== "live" && Number(keep) === id;
           li.classList.toggle("active", on);
+          const cb = li.querySelector(".ep-check");
+          if (cb) cb.checked = checkedEps.has(id);
         });
+        syncCheckedEpLabels();
         return;
       }
       lastEpListSig = sig;
@@ -6366,11 +6615,12 @@
       ul.innerHTML = "";
       eps.slice().reverse().forEach((ep) => {
         const li = document.createElement("li");
+        const eid = Number(ep.id);
         li.dataset.id = String(ep.id);
         if (
           keep != null &&
           keep !== "live" &&
-          Number(keep) === Number(ep.id)
+          Number(keep) === eid
         ) {
           li.classList.add("active");
         }
@@ -6379,16 +6629,38 @@
         const meta =
           `${ep.n_steps} steps · ${dur}${ep.has_video ? " · video" : ""}` +
           (taskBit ? `\n${taskBit}` : "");
-        li.innerHTML = `<strong>Ep ${ep.id}</strong><div class="meta"></div>`;
-        const metaEl = li.querySelector(".meta");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "ep-check";
+        cb.checked = checkedEps.has(eid);
+        cb.title = "勾选后可复制到新数据集";
+        cb.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+        });
+        cb.addEventListener("change", (ev) => {
+          ev.stopPropagation();
+          setEpisodeChecked(eid, !!cb.checked);
+        });
+        const body = document.createElement("div");
+        body.className = "ep-body";
+        body.innerHTML = `<strong>Ep ${ep.id}</strong><div class="meta"></div>`;
+        const metaEl = body.querySelector(".meta");
         if (metaEl) {
           metaEl.style.whiteSpace = "pre-wrap";
           metaEl.textContent = meta;
         }
-        li.onclick = () => selectEpisode(ep.id);
+        li.appendChild(cb);
+        li.appendChild(body);
+        li.onclick = (ev) => {
+          if (ev.target && ev.target.closest && ev.target.closest(".ep-check")) {
+            return;
+          }
+          selectEpisode(ep.id);
+        };
         ul.appendChild(li);
       });
       ul.scrollTop = scrollTop;
+      syncCheckedEpLabels();
       // 列表刷新后刷新 Frames 兜底（status.total_frames 尚未到时）
       if (typeof syncVizHeader === "function") syncVizHeader(status);
     }
@@ -7251,6 +7523,7 @@
       document.querySelectorAll(".ep-list li").forEach((li) => {
         li.classList.toggle("active", Number(li.dataset.id) === id);
       });
+      syncCheckedEpLabels();
       $("btnDelete").disabled = false;
       setTrimControlsEnabled(true);
       $("viewerMsg").textContent = `Loading episode ${id}…`;
@@ -7455,6 +7728,7 @@
     }
     wireFoldToggle("daggerSplitBox", "daggerFoldToggle", "fold_dagger_split");
     wireFoldToggle("convertLerobotBox", "convertLerobotFoldToggle", "fold_convert_lerobot");
+    wireFoldToggle("copyEpisodesBox", "copyEpisodesFoldToggle", "fold_copy_episodes");
     wireFoldToggle("vizToolsBox", "vizToolsFoldToggle", "fold_viz_tools");
 
     if ($("playSpeed")) {
@@ -8234,6 +8508,51 @@
     if ($("btnConvertLerobot")) {
       $("btnConvertLerobot").onclick = () => openConvertLerobotConfirm();
     }
+    if ($("btnEpSelectAll")) {
+      $("btnEpSelectAll").onclick = () => selectAllEpisodes();
+    }
+    if ($("btnEpSelectClear")) {
+      $("btnEpSelectClear").onclick = () => clearCheckedEpisodes();
+    }
+    if ($("copyEpisodesOut")) {
+      $("copyEpisodesOut").addEventListener("input", () => {
+        $("copyEpisodesOut").dataset.touched = "1";
+      });
+    }
+    if ($("btnCopyEpisodes")) {
+      $("btnCopyEpisodes").onclick = () => openCopyEpisodesConfirm();
+    }
+    if ($("copyEpisodesNo")) {
+      $("copyEpisodesNo").onclick = () => {
+        if ($("copyEpisodesModal")) $("copyEpisodesModal").classList.remove("show");
+        pendingCopy = null;
+        postCmd("delete_cancel").catch(() => {});
+      };
+    }
+    if ($("copyEpisodesYes")) {
+      $("copyEpisodesYes").onclick = async () => {
+        if (!pendingCopy) {
+          if ($("copyEpisodesModal")) $("copyEpisodesModal").classList.remove("show");
+          return;
+        }
+        if (status.mode === "DELETING" || status.deleting) {
+          if ($("copyEpisodesModal")) $("copyEpisodesModal").classList.remove("show");
+          setMsg("正在处理数据，请稍候…");
+          return;
+        }
+        const payload = { ...pendingCopy };
+        if ($("copyEpisodesModal")) $("copyEpisodesModal").classList.remove("show");
+        try {
+          await postCmd("copy_episodes_confirm", payload);
+          setMsg(
+            `正在复制 ${payload.episode_ids.length} ep → ${payload.out_dir}…`
+          );
+        } catch (e) {
+          setMsg(e.message);
+        }
+        pendingCopy = null;
+      };
+    }
     if ($("btnMergeAddSource")) {
       $("btnMergeAddSource").onclick = () => openFsModal("merge_add");
     }
@@ -8575,6 +8894,8 @@
         $("daggerModal") && $("daggerModal").classList.contains("show");
       const convertModalOpen =
         $("convertLerobotModal") && $("convertLerobotModal").classList.contains("show");
+      const copyModalOpen =
+        $("copyEpisodesModal") && $("copyEpisodesModal").classList.contains("show");
       const fsOpen = $("fsModal") && $("fsModal").classList.contains("show");
 
       if (fsOpen) {
@@ -8613,6 +8934,17 @@
         } else if (k === "n" || k === "escape") {
           ev.preventDefault();
           if ($("convertLerobotNo")) $("convertLerobotNo").click();
+        }
+        return;
+      }
+
+      if (copyModalOpen) {
+        if (k === "y" || k === "enter") {
+          ev.preventDefault();
+          if ($("copyEpisodesYes")) $("copyEpisodesYes").click();
+        } else if (k === "n" || k === "escape") {
+          ev.preventDefault();
+          if ($("copyEpisodesNo")) $("copyEpisodesNo").click();
         }
         return;
       }
