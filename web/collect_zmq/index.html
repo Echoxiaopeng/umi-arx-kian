@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ARX5 ZMQ Collect</title>
+  <title>ARX5 数据采集</title>
   <script>
     try {
       var _t = JSON.parse(localStorage.getItem("collect_ui_prefs") || "{}").theme;
@@ -1326,8 +1326,68 @@
     #collectBtns {
       position: sticky;
       bottom: 0;
-      padding-top: 6px;
-      background: linear-gradient(to bottom, transparent, var(--panel) 8px);
+      padding-top: 8px;
+      margin-top: 4px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #collectBtns .action-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    #collectBtns .action-group-label {
+      flex: 0 0 auto;
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      min-width: 2.4em;
+    }
+    #collectBtns .action-group-danger {
+      padding-top: 2px;
+      border-top: 1px dashed color-mix(in srgb, var(--danger) 35%, var(--border));
+    }
+    #collectBtns .action-group-danger .action-group-label {
+      color: color-mix(in srgb, var(--danger) 70%, var(--muted));
+    }
+    .library-sync-section {
+      flex: 0 0 auto;
+      margin-top: 4px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .library-sync-section > summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text);
+      user-select: none;
+    }
+    .library-sync-section > summary::-webkit-details-marker { display: none; }
+    .library-sync-section > summary::before {
+      content: "▾";
+      color: var(--muted);
+      font-size: 0.75rem;
+    }
+    .library-sync-section:not([open]) > summary::before { content: "▸"; }
+    .library-sync-section .library-sync-hint {
+      margin: 0;
+      font-size: 0.78rem;
+      color: var(--muted);
+      line-height: 1.35;
     }
     button {
       border: 1px solid var(--border);
@@ -1646,6 +1706,7 @@
     }
     .library-card > .path-row,
     .library-card > .library-filter-row,
+    .library-card > .library-sync-section,
     .library-card > .library-batch,
     .library-card > .del-progress {
       flex: 0 0 auto;
@@ -1762,7 +1823,18 @@
       color: #041018;
     }
     .hub-btns .hub-manage {
-      background: #243044;
+      background: var(--btn-bg);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .hub-btns .hub-manage:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: var(--hover);
+    }
+    .hub-btns #btnHubQuit {
+      margin-top: 4px;
+      font-weight: 500;
+      opacity: 0.92;
     }
     .hub-note {
       margin-top: 20px;
@@ -1989,11 +2061,10 @@
 <body>
   <header>
     <div class="left">
-      <h1 id="pageTitle">ARX5 ZMQ Collect</h1>
+      <h1 id="pageTitle">ARX5 数据采集</h1>
       <button
         type="button"
         id="btnOpenLibraryPage"
-        class="primary"
         title="管理父目录下一层的多个数据集（打开 / 合并 / 同步 / 删除）"
       >
         <svg class="lib-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -2009,7 +2080,6 @@
       <button
         type="button"
         id="btnOpenEpisodeBrowse"
-        class="primary"
         title="浏览当前数据集每个 episode 的 task / 字段 / 曲线"
         disabled
       >
@@ -2092,7 +2162,7 @@
     <div class="library-card panel" id="libraryCard">
       <h2>数据集库管理</h2>
       <p class="merge-sub" id="libraryPageHint">
-        浏览父目录下一层子文件夹中的数据集：打开、重命名、移动、删除；多选后可批量删除、rsync 同步，或勾选 ≥2 个 LeRobot 点「合并所选」。
+        浏览父目录下的数据集：打开 / 重命名 / 移动 / 删除。多选后可合并、转格式或删除；远程同步在下方折叠区。
       </p>
       <div class="path-row" style="margin:0">
         <label>库根目录</label>
@@ -2129,23 +2199,27 @@
         </table>
         <div class="library-empty" id="libraryEmpty" hidden>此目录下没有识别到数据集</div>
       </div>
-      <div class="path-row" id="librarySyncRow" style="margin:12px 0 0;flex-wrap:wrap;align-items:center">
-        <label title="可只填 user@ip，再点「浏览远端」选目录；或直接填 user@host:/path/">远程目标</label>
-        <input id="librarySyncDest" type="text" list="librarySyncDestList" style="flex:1;min-width:220px" spellcheck="false" autocomplete="off" placeholder="user@ip 回车浏览远端目录，或填 user@host:/path/" title="输入 user@ip 后按回车开始选择远端目录" />
-        <datalist id="librarySyncDestList"></datalist>
-        <input id="librarySyncLabel" type="text" style="width:140px;min-width:100px" spellcheck="false" autocomplete="off" placeholder="备注(可选)" title="常用地址备注名" />
-        <button id="btnLibrarySyncBrowse" type="button" class="ok" title="连接远端并浏览目录">浏览远端…</button>
-        <select id="librarySyncSaved" title="常用地址" style="max-width:220px">
-          <option value="">常用地址…</option>
-        </select>
-        <button id="btnLibrarySyncSaveDest" type="button" title="保存/更新常用地址（写入仓库 config/sync_remotes.json；不存密码）">保存地址</button>
-        <button id="btnLibrarySyncRemoveDest" type="button" title="从常用地址删除当前选中项">删除地址</button>
-        <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;color:var(--muted);margin:0" title="危险：会删除远端有而本地没有的文件">
-          <input id="librarySyncDelete" type="checkbox" /> rsync --delete
-        </label>
-      </div>
-      <div class="msg" id="librarySyncRemotesHint" style="margin:4px 0 0;font-size:0.8rem;color:var(--muted)">config/sync_remotes.json（可随 git 同步；密码仅本机浏览器）</div>
-      <div id="librarySyncStatus" aria-live="polite"></div>
+      <details class="library-sync-section" id="librarySyncSection" open>
+        <summary>远程同步</summary>
+        <p class="library-sync-hint">先在上方勾选数据集，再选远程目标。日常浏览可先折叠本区。</p>
+        <div class="path-row" id="librarySyncRow" style="margin:0;flex-wrap:wrap;align-items:center">
+          <label title="可只填 user@ip，再点「浏览远端」选目录；或直接填 user@host:/path/">远程目标</label>
+          <input id="librarySyncDest" type="text" list="librarySyncDestList" style="flex:1;min-width:220px" spellcheck="false" autocomplete="off" placeholder="user@ip 回车浏览远端目录，或填 user@host:/path/" title="输入 user@ip 后按回车开始选择远端目录" />
+          <datalist id="librarySyncDestList"></datalist>
+          <input id="librarySyncLabel" type="text" style="width:140px;min-width:100px" spellcheck="false" autocomplete="off" placeholder="备注(可选)" title="常用地址备注名" />
+          <button id="btnLibrarySyncBrowse" type="button" class="ok" title="连接远端并浏览目录">浏览远端…</button>
+          <select id="librarySyncSaved" title="常用地址" style="max-width:220px">
+            <option value="">常用地址…</option>
+          </select>
+          <button id="btnLibrarySyncSaveDest" type="button" title="保存/更新常用地址（写入仓库 config/sync_remotes.json；不存密码）">保存地址</button>
+          <button id="btnLibrarySyncRemoveDest" type="button" title="从常用地址删除当前选中项">删除地址</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;color:var(--muted);margin:0" title="危险：会删除远端有而本地没有的文件">
+            <input id="librarySyncDelete" type="checkbox" /> rsync --delete
+          </label>
+        </div>
+        <div class="msg" id="librarySyncRemotesHint" style="margin:0;font-size:0.8rem;color:var(--muted)">config/sync_remotes.json（可随 git 同步；密码仅本机浏览器）</div>
+        <div id="librarySyncStatus" aria-live="polite"></div>
+      </details>
       <div class="library-batch">
         <button id="btnLibraryMergeSelected" type="button" class="primary" disabled title="所选须全部为 LeRobot 且至少 2 个">合并所选</button>
         <button id="btnLibraryConvertSelected" type="button" class="ok" disabled title="所选须全部为 zarr">转 LeRobot</button>
@@ -2262,42 +2336,51 @@
   <div class="wrap" id="mainWrap">
     <div class="row top" id="collectRow">
       <div class="panel" id="livePanel">
-        <h2 id="videoHeading">Live preview</h2>
-        <img id="liveCam" class="live-img" alt="live" src="/api/video" />
+        <h2 id="videoHeading">实时预览</h2>
+        <img id="liveCam" class="live-img" alt="实时预览" src="/api/video" />
         <div class="msg" id="frameSourceHint" style="margin-top:6px;flex:0 0 auto"></div>
       </div>
       <div class="panel panel-control" id="controlPanel">
-        <h2>Control</h2>
+        <h2>控制</h2>
         <div class="control-body">
           <div class="mode-status">
             <span id="modeBadge" class="badge IDLE">IDLE<span class="badge-sub">空闲</span></span>
-            <span class="saved-meta">saved: <strong id="nEpisodes">0</strong></span>
+            <span class="saved-meta">已存: <strong id="nEpisodes">0</strong></span>
           </div>
           <dl class="stats">
-            <div><dt>Steps</dt><dd id="nSteps">0</dd></div>
-            <div><dt>Elapsed</dt><dd id="tElapsed">0.0s</dd></div>
+            <div><dt>步数</dt><dd id="nSteps">0</dd></div>
+            <div><dt>耗时</dt><dd id="tElapsed">0.0s</dd></div>
             <div><dt>Episode</dt><dd id="curEp">—</dd></div>
-            <div><dt>Live pts</dt><dd id="liveN">0</dd></div>
+            <div><dt>轨迹点</dt><dd id="liveN">0</dd></div>
           </dl>
           <div class="pose" id="poseBox">L/R pose —</div>
-          <div class="pose" id="camLagBox" title="age = how old the shown frame is vs wall clock; skew = vs sync reference camera">
-            Cam lag —
+          <div class="pose" id="camLagBox" title="age = 画面相对墙钟的延迟；skew = 相对同步参考相机">
+            相机延迟 —
           </div>
           <div class="btns" id="collectBtns">
-            <button id="btnDrag" class="primary">P · Drag</button>
-            <button id="btnStart" class="ok">C · Start</button>
-            <button id="btnSave">S · Save</button>
-            <button id="btnDrop">D · Drop</button>
-            <button id="btnReplay" title="Full replay of selected or last episode">R · Full</button>
-            <button id="btnStep" title="Step replay: first press goes to start, then one frame per press">J · Step</button>
-            <button id="btnEStop" class="danger" title="Emergency stop: clear trajectory, hold pose">X · E-Stop</button>
-            <button id="btnQuit" class="danger">Q · Quit</button>
+            <div class="action-group" role="group" aria-label="采集">
+              <span class="action-group-label">采集</span>
+              <button id="btnDrag" class="primary" title="进入拖拽 (P)">P · 拖拽</button>
+              <button id="btnStart" class="ok" title="开始录制 (C)">C · 开始</button>
+              <button id="btnSave" title="保存本条 (S)">S · 保存</button>
+              <button id="btnDrop" title="丢弃本条 (D)">D · 丢弃</button>
+            </div>
+            <div class="action-group" role="group" aria-label="回放">
+              <span class="action-group-label">回放</span>
+              <button id="btnReplay" title="全程回放所选或最近一条 (R)">R · 全程</button>
+              <button id="btnStep" title="单步回放：首次回到起点，之后每按一帧 (J)">J · 单步</button>
+            </div>
+            <div class="action-group action-group-danger" role="group" aria-label="安全">
+              <span class="action-group-label">安全</span>
+              <button id="btnEStop" class="danger" title="急停：清空轨迹并保持当前位姿 (X)">X · 急停</button>
+              <button id="btnQuit" class="danger" title="退出采集 (Q)">Q · 退出</button>
+            </div>
           </div>
           <div class="btns" id="replayArmBtns" style="margin-top:6px">
-            <span style="color:var(--muted);font-size:0.8rem;align-self:center">Replay arm:</span>
-            <button type="button" id="btnArmBoth" class="active" title="Both arms (key 2)">Both</button>
-            <button type="button" id="btnArmL" title="Left / robot0 only (key 0)">L</button>
-            <button type="button" id="btnArmR" title="Right / robot1 only (key 1)">R</button>
+            <span style="color:var(--muted);font-size:0.8rem;align-self:center">回放臂:</span>
+            <button type="button" id="btnArmBoth" class="active" title="双臂 (键 2)">Both</button>
+            <button type="button" id="btnArmL" title="仅左臂 / robot0 (键 0)">L</button>
+            <button type="button" id="btnArmR" title="仅右臂 / robot1 (键 1)">R</button>
           </div>
           <div class="msg" id="msg"></div>
           <div class="del-progress" id="delProgress">
@@ -2345,7 +2428,7 @@
     </div>
 
     <div class="panel grow" id="episodePanel">
-      <h2>Episode viewer</h2>
+      <h2>Episode 浏览</h2>
       <div class="viewer" id="vizLayout">
         <div class="ep-side">
           <div class="viz-side-label">Episodes</div>
@@ -3514,8 +3597,8 @@
       if ($("mainWrap")) $("mainWrap").style.display = "none";
       if ($("hubPage")) $("hubPage").classList.remove("show");
       $("headerHint").textContent = "合并 LeRobot · 返回数据管理 · 仅可信局域网";
-      $("pageTitle").textContent = "ARX5 Merge LeRobot";
-      document.title = "ARX5 Merge LeRobot";
+      $("pageTitle").textContent = "ARX5 合并 LeRobot";
+      document.title = "ARX5 合并 LeRobot";
       renderMergeSourceList();
       syncMergeOutPreview();
       syncMergeLerobotUi(status);
@@ -3529,8 +3612,8 @@
         $("mainWrap").style.display = "flex";
       }
       $("headerHint").textContent = "数据管理 · 返回入口 · 仅可信局域网";
-      $("pageTitle").textContent = "ARX5 Dataset Viewer";
-      document.title = "ARX5 Dataset Viewer";
+      $("pageTitle").textContent = "ARX5 数据管理";
+      document.title = "ARX5 数据管理";
     }
 
     function formatLibMtime(ts) {
@@ -3766,8 +3849,8 @@
       if ($("mainWrap")) $("mainWrap").style.display = "none";
       if ($("hubPage")) $("hubPage").classList.remove("show");
       $("headerHint").textContent = "库管理 · Esc 返回数据管理 · 仅可信局域网";
-      $("pageTitle").textContent = "ARX5 Dataset Library";
-      document.title = "ARX5 Dataset Library";
+      $("pageTitle").textContent = "ARX5 库管理";
+      document.title = "ARX5 库管理";
       pullSyncRemotesFromServer().catch(() => {});
       let root = (path || "").trim();
       if (!root) {
@@ -3793,8 +3876,8 @@
         $("mainWrap").style.display = "flex";
       }
       $("headerHint").textContent = "数据管理 · 返回入口 · 仅可信局域网";
-      $("pageTitle").textContent = "ARX5 Dataset Viewer";
-      document.title = "ARX5 Dataset Viewer";
+      $("pageTitle").textContent = "ARX5 数据管理";
+      document.title = "ARX5 数据管理";
     }
 
     function exitLibraryToViewer() {
@@ -3831,8 +3914,8 @@
         $("mainWrap").style.display = "flex";
       }
       $("headerHint").textContent = "数据管理 · 返回入口 · 仅可信局域网";
-      $("pageTitle").textContent = "ARX5 Dataset Viewer";
-      document.title = "ARX5 Dataset Viewer";
+      $("pageTitle").textContent = "ARX5 数据管理";
+      document.title = "ARX5 数据管理";
     }
 
     function exitBrowseToViewer() {
@@ -4206,8 +4289,8 @@
       if ($("mainWrap")) $("mainWrap").style.display = "none";
       if ($("hubPage")) $("hubPage").classList.remove("show");
       $("headerHint").textContent = "内容浏览 · Esc 返回数据管理 · 仅可信局域网";
-      $("pageTitle").textContent = "ARX5 Episode Browser";
-      document.title = "ARX5 Episode Browser";
+      $("pageTitle").textContent = "ARX5 内容浏览";
+      document.title = "ARX5 内容浏览";
       await refreshBrowseEpisodes();
     }
 
@@ -5289,28 +5372,28 @@
 
       if (mergePageOpen && !hubMode) {
         $("headerHint").textContent = "合并 LeRobot · 返回数据管理 · 仅可信局域网";
-        $("pageTitle").textContent = "ARX5 Merge LeRobot";
-        document.title = "ARX5 Merge LeRobot";
+        $("pageTitle").textContent = "ARX5 合并 LeRobot";
+        document.title = "ARX5 合并 LeRobot";
         return;
       }
       if (libraryPageOpen && !hubMode) {
         $("headerHint").textContent = "库管理 · Esc 返回数据管理 · 仅可信局域网";
-        $("pageTitle").textContent = "ARX5 Dataset Library";
-        document.title = "ARX5 Dataset Library";
+        $("pageTitle").textContent = "ARX5 库管理";
+        document.title = "ARX5 库管理";
         return;
       }
       if (episodeBrowsePageOpen && !hubMode) {
         $("headerHint").textContent = "内容浏览 · Esc 返回数据管理 · 仅可信局域网";
-        $("pageTitle").textContent = "ARX5 Episode Browser";
-        document.title = "ARX5 Episode Browser";
+        $("pageTitle").textContent = "ARX5 内容浏览";
+        document.title = "ARX5 内容浏览";
         return;
       }
 
       if (hubMode) {
         if (connecting) {
           $("headerHint").textContent = "正在连接 · 请看下方日志 · 仅可信局域网";
-          $("pageTitle").textContent = "ARX5 Connecting…";
-          document.title = "ARX5 Connecting…";
+          $("pageTitle").textContent = "ARX5 连接中…";
+          document.title = "ARX5 连接中…";
           if ($("hubTitle")) $("hubTitle").textContent = "正在启动数据采集";
           if ($("hubSub")) {
             $("hubSub").textContent =
@@ -5318,8 +5401,8 @@
           }
         } else {
           $("headerHint").textContent = "选择模式 · Q 退出 · 仅可信局域网";
-          $("pageTitle").textContent = "ARX5 Web Hub";
-          document.title = "ARX5 Web Hub";
+          $("pageTitle").textContent = "ARX5 入口";
+          document.title = "ARX5 入口";
           if ($("hubTitle")) $("hubTitle").textContent = "选择模式";
           if ($("hubSub")) {
             $("hubSub").textContent =
@@ -5345,10 +5428,10 @@
       $("headerHint").textContent = viewerOnly
         ? "数据管理 · Space 播放 · 仅可信局域网"
         : "网页快捷键: P/C/S/D/Q · 仅可信局域网";
-      $("pageTitle").textContent = viewerOnly ? "ARX5 Dataset Viewer" : "ARX5 ZMQ Collect";
+      $("pageTitle").textContent = viewerOnly ? "ARX5 数据管理" : "ARX5 数据采集";
       document.title = $("pageTitle").textContent;
       if ($("videoHeading")) {
-        $("videoHeading").textContent = "Live preview";
+        $("videoHeading").textContent = "实时预览";
       }
       // 数采默认实时流（只在尚未选 episode 时挂一次）
       if (!viewerOnly && selectedEp == null) {
@@ -6416,16 +6499,16 @@
         document.querySelectorAll(".ep-list li").forEach((li) => li.classList.remove("active"));
         $("btnDelete").disabled = true;
         showLiveStream({ force: true });
-        $("viewerMsg").textContent = "Recording — live camera";
+        $("viewerMsg").textContent = "录制中 — 实时相机";
       } else if (rec) {
         const cam = $("liveCam");
         if (cam && String(cam.src || "").indexOf("/api/video") < 0) {
           showLiveStream({ force: true });
         } else if ($("videoHeading")) {
-          $("videoHeading").textContent = "Live preview · REC";
+          $("videoHeading").textContent = "实时预览 · 录制中";
         }
       } else if (!rec && lastRecording && $("videoHeading")) {
-        $("videoHeading").textContent = "Live preview";
+        $("videoHeading").textContent = "实时预览";
       }
       lastRecording = rec;
 
@@ -6435,13 +6518,13 @@
         document.querySelectorAll(".ep-list li").forEach((li) => li.classList.remove("active"));
         $("btnDelete").disabled = true;
         showLiveStream({ force: true });
-        $("viewerMsg").textContent = "Replay — live trajectory";
-        if ($("videoHeading")) $("videoHeading").textContent = "Live preview · REPLAY";
+        $("viewerMsg").textContent = "回放中 — 实时轨迹";
+        if ($("videoHeading")) $("videoHeading").textContent = "实时预览 · 回放中";
         refreshLiveSeries();
       } else if (replaying && $("videoHeading")) {
-        $("videoHeading").textContent = "Live preview · REPLAY";
+        $("videoHeading").textContent = "实时预览 · 回放中";
       } else if (!replaying && lastReplaying && $("videoHeading") && !rec) {
-        $("videoHeading").textContent = "Live preview";
+        $("videoHeading").textContent = "实时预览";
       }
       lastReplaying = replaying;
     }
@@ -6691,7 +6774,7 @@
     function formatCamLagHtml(s) {
       const rows = s.camera_latency || [];
       if (!rows.length) {
-        return `<div style="color:var(--muted)">Cam lag — (waiting for live cams)</div>`;
+        return `<div style="color:var(--muted)">相机延迟 — (等待实时画面)</div>`;
       }
       return rows.map((c) => {
         const age = Number(c.age_ms);
@@ -7501,8 +7584,8 @@
       if ($("frameSourceHint")) $("frameSourceHint").textContent = "";
       if ($("videoHeading") && !viewerOnly) {
         $("videoHeading").textContent = status.recording
-          ? "Live preview · REC"
-          : "Live preview";
+          ? "实时预览 · 录制中"
+          : "实时预览";
       }
     }
 
@@ -7568,12 +7651,12 @@
       document.querySelectorAll(".ep-list li").forEach((li) => li.classList.remove("active"));
       $("btnDelete").disabled = true;
       $("viewerMsg").textContent = viewerOnly
-        ? "Select an episode to scrub"
+        ? "选择一条 episode 进行浏览"
         : (status.recording
-          ? "Recording — live camera"
+          ? "录制中 — 实时相机"
           : (status.mode === "REPLAY"
-            ? "Replay — live trajectory"
-            : "Following LIVE · chart updates while recording / replay"));
+            ? "回放中 — 实时轨迹"
+            : "跟随 LIVE · 录制/回放时轨迹图会刷新"));
       if (!viewerOnly) showLiveStream({ force: true });
       await refreshLiveSeries();
     }

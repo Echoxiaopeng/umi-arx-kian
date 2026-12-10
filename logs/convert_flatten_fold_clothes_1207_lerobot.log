@@ -1,0 +1,351 @@
+out = /media/lenovo/data/kian/flatten_fold_clothes_1207_lerobot
+convert episode_000000 0.0 转换 episode_000000 (1/58) · T=699
+convert episode_000000/observation.images.top_head 0.004 转换 episode_000000 · 视频 top_head
+convert episode_000000/observation.images.hand_left 0.009 转换 episode_000000 · 视频 hand_left
+convert episode_000000/observation.images.hand_right 0.013 转换 episode_000000 · 视频 hand_right
+convert episode_000000 0.017 已写 episode_000000 T=699
+  wrote episode_000000 T=699
+convert episode_000001 0.017 转换 episode_000001 (2/58) · T=578
+convert episode_000001/observation.images.top_head 0.022 转换 episode_000001 · 视频 top_head
+convert episode_000001/observation.images.hand_left 0.026 转换 episode_000001 · 视频 hand_left
+convert episode_000001/observation.images.hand_right 0.03 转换 episode_000001 · 视频 hand_right
+convert episode_000001 0.034 已写 episode_000001 T=578
+  wrote episode_000001 T=578
+convert episode_000002 0.034 转换 episode_000002 (3/58) · T=695
+convert episode_000002/observation.images.top_head 0.039 转换 episode_000002 · 视频 top_head
+convert episode_000002/observation.images.hand_left 0.043 转换 episode_000002 · 视频 hand_left
+convert episode_000002/observation.images.hand_right 0.047 转换 episode_000002 · 视频 hand_right
+convert episode_000002 0.052 已写 episode_000002 T=695
+  wrote episode_000002 T=695
+convert episode_000003 0.052 转换 episode_000003 (4/58) · T=721
+convert episode_000003/observation.images.top_head 0.056 转换 episode_000003 · 视频 top_head
+convert episode_000003/observation.images.hand_left 0.06 转换 episode_000003 · 视频 hand_left
+convert episode_000003/observation.images.hand_right 0.065 转换 episode_000003 · 视频 hand_right
+convert episode_000003 0.069 已写 episode_000003 T=721
+  wrote episode_000003 T=721
+convert episode_000004 0.069 转换 episode_000004 (5/58) · T=1000
+convert episode_000004/observation.images.top_head 0.073 转换 episode_000004 · 视频 top_head
+convert episode_000004/observation.images.hand_left 0.078 转换 episode_000004 · 视频 hand_left
+convert episode_000004/observation.images.hand_right 0.082 转换 episode_000004 · 视频 hand_right
+convert episode_000004 0.086 已写 episode_000004 T=1000
+  wrote episode_000004 T=1000
+convert episode_000005 0.086 转换 episode_000005 (6/58) · T=725
+convert episode_000005/observation.images.top_head 0.091 转换 episode_000005 · 视频 top_head
+convert episode_000005/observation.images.hand_left 0.095 转换 episode_000005 · 视频 hand_left
+convert episode_000005/observation.images.hand_right 0.099 转换 episode_000005 · 视频 hand_right
+convert episode_000005 0.103 已写 episode_000005 T=725
+  wrote episode_000005 T=725
+convert episode_000006 0.103 转换 episode_000006 (7/58) · T=832
+convert episode_000006/observation.images.top_head 0.108 转换 episode_000006 · 视频 top_head
+convert episode_000006/observation.images.hand_left 0.112 转换 episode_000006 · 视频 hand_left
+convert episode_000006/observation.images.hand_right 0.116 转换 episode_000006 · 视频 hand_right
+convert episode_000006 0.121 已写 episode_000006 T=832
+  wrote episode_000006 T=832
+convert episode_000007 0.121 转换 episode_000007 (8/58) · T=669
+convert episode_000007/observation.images.top_head 0.125 转换 episode_000007 · 视频 top_head
+convert episode_000007/observation.images.hand_left 0.129 转换 episode_000007 · 视频 hand_left
+convert episode_000007/observation.images.hand_right 0.134 转换 episode_000007 · 视频 hand_right
+convert episode_000007 0.138 已写 episode_000007 T=669
+  wrote episode_000007 T=669
+convert episode_000008 0.138 转换 episode_000008 (9/58) · T=1112
+convert episode_000008/observation.images.top_head 0.142 转换 episode_000008 · 视频 top_head
+convert episode_000008/observation.images.hand_left 0.147 转换 episode_000008 · 视频 hand_left
+convert episode_000008/observation.images.hand_right 0.151 转换 episode_000008 · 视频 hand_right
+convert episode_000008 0.155 已写 episode_000008 T=1112
+  wrote episode_000008 T=1112
+convert episode_000009 0.155 转换 episode_000009 (10/58) · T=548
+convert episode_000009/observation.images.top_head 0.159 转换 episode_000009 · 视频 top_head
+convert episode_000009/observation.images.hand_left 0.164 转换 episode_000009 · 视频 hand_left
+convert episode_000009/observation.images.hand_right 0.168 转换 episode_000009 · 视频 hand_right
+convert episode_000009 0.172 已写 episode_000009 T=548
+  wrote episode_000009 T=548
+convert episode_000010 0.172 转换 episode_000010 (11/58) · T=678
+convert episode_000010/observation.images.top_head 0.177 转换 episode_000010 · 视频 top_head
+convert episode_000010/observation.images.hand_left 0.181 转换 episode_000010 · 视频 hand_left
+convert episode_000010/observation.images.hand_right 0.185 转换 episode_000010 · 视频 hand_right
+convert episode_000010 0.19 已写 episode_000010 T=678
+  wrote episode_000010 T=678
+convert episode_000011 0.19 转换 episode_000011 (12/58) · T=575
+convert episode_000011/observation.images.top_head 0.194 转换 episode_000011 · 视频 top_head
+convert episode_000011/observation.images.hand_left 0.198 转换 episode_000011 · 视频 hand_left
+convert episode_000011/observation.images.hand_right 0.203 转换 episode_000011 · 视频 hand_right
+convert episode_000011 0.207 已写 episode_000011 T=575
+  wrote episode_000011 T=575
+convert episode_000012 0.207 转换 episode_000012 (13/58) · T=557
+convert episode_000012/observation.images.top_head 0.211 转换 episode_000012 · 视频 top_head
+convert episode_000012/observation.images.hand_left 0.216 转换 episode_000012 · 视频 hand_left
+convert episode_000012/observation.images.hand_right 0.22 转换 episode_000012 · 视频 hand_right
+convert episode_000012 0.224 已写 episode_000012 T=557
+  wrote episode_000012 T=557
+convert episode_000013 0.224 转换 episode_000013 (14/58) · T=560
+convert episode_000013/observation.images.top_head 0.228 转换 episode_000013 · 视频 top_head
+convert episode_000013/observation.images.hand_left 0.233 转换 episode_000013 · 视频 hand_left
+convert episode_000013/observation.images.hand_right 0.237 转换 episode_000013 · 视频 hand_right
+convert episode_000013 0.241 已写 episode_000013 T=560
+  wrote episode_000013 T=560
+convert episode_000014 0.241 转换 episode_000014 (15/58) · T=668
+convert episode_000014/observation.images.top_head 0.246 转换 episode_000014 · 视频 top_head
+convert episode_000014/observation.images.hand_left 0.25 转换 episode_000014 · 视频 hand_left
+convert episode_000014/observation.images.hand_right 0.254 转换 episode_000014 · 视频 hand_right
+convert episode_000014 0.259 已写 episode_000014 T=668
+  wrote episode_000014 T=668
+convert episode_000015 0.259 转换 episode_000015 (16/58) · T=666
+convert episode_000015/observation.images.top_head 0.263 转换 episode_000015 · 视频 top_head
+convert episode_000015/observation.images.hand_left 0.267 转换 episode_000015 · 视频 hand_left
+convert episode_000015/observation.images.hand_right 0.272 转换 episode_000015 · 视频 hand_right
+convert episode_000015 0.276 已写 episode_000015 T=666
+  wrote episode_000015 T=666
+convert episode_000016 0.276 转换 episode_000016 (17/58) · T=821
+convert episode_000016/observation.images.top_head 0.28 转换 episode_000016 · 视频 top_head
+convert episode_000016/observation.images.hand_left 0.284 转换 episode_000016 · 视频 hand_left
+convert episode_000016/observation.images.hand_right 0.289 转换 episode_000016 · 视频 hand_right
+convert episode_000016 0.293 已写 episode_000016 T=821
+  wrote episode_000016 T=821
+convert episode_000017 0.293 转换 episode_000017 (18/58) · T=724
+convert episode_000017/observation.images.top_head 0.297 转换 episode_000017 · 视频 top_head
+convert episode_000017/observation.images.hand_left 0.302 转换 episode_000017 · 视频 hand_left
+convert episode_000017/observation.images.hand_right 0.306 转换 episode_000017 · 视频 hand_right
+convert episode_000017 0.31 已写 episode_000017 T=724
+  wrote episode_000017 T=724
+convert episode_000018 0.31 转换 episode_000018 (19/58) · T=701
+convert episode_000018/observation.images.top_head 0.315 转换 episode_000018 · 视频 top_head
+convert episode_000018/observation.images.hand_left 0.319 转换 episode_000018 · 视频 hand_left
+convert episode_000018/observation.images.hand_right 0.323 转换 episode_000018 · 视频 hand_right
+convert episode_000018 0.328 已写 episode_000018 T=701
+  wrote episode_000018 T=701
+convert episode_000019 0.328 转换 episode_000019 (20/58) · T=858
+convert episode_000019/observation.images.top_head 0.332 转换 episode_000019 · 视频 top_head
+convert episode_000019/observation.images.hand_left 0.336 转换 episode_000019 · 视频 hand_left
+convert episode_000019/observation.images.hand_right 0.341 转换 episode_000019 · 视频 hand_right
+convert episode_000019 0.345 已写 episode_000019 T=858
+  wrote episode_000019 T=858
+convert episode_000020 0.345 转换 episode_000020 (21/58) · T=672
+convert episode_000020/observation.images.top_head 0.349 转换 episode_000020 · 视频 top_head
+convert episode_000020/observation.images.hand_left 0.353 转换 episode_000020 · 视频 hand_left
+convert episode_000020/observation.images.hand_right 0.358 转换 episode_000020 · 视频 hand_right
+convert episode_000020 0.362 已写 episode_000020 T=672
+  wrote episode_000020 T=672
+convert episode_000021 0.362 转换 episode_000021 (22/58) · T=660
+convert episode_000021/observation.images.top_head 0.366 转换 episode_000021 · 视频 top_head
+convert episode_000021/observation.images.hand_left 0.371 转换 episode_000021 · 视频 hand_left
+convert episode_000021/observation.images.hand_right 0.375 转换 episode_000021 · 视频 hand_right
+convert episode_000021 0.379 已写 episode_000021 T=660
+  wrote episode_000021 T=660
+convert episode_000022 0.379 转换 episode_000022 (23/58) · T=826
+convert episode_000022/observation.images.top_head 0.384 转换 episode_000022 · 视频 top_head
+convert episode_000022/observation.images.hand_left 0.388 转换 episode_000022 · 视频 hand_left
+convert episode_000022/observation.images.hand_right 0.392 转换 episode_000022 · 视频 hand_right
+convert episode_000022 0.397 已写 episode_000022 T=826
+  wrote episode_000022 T=826
+convert episode_000023 0.397 转换 episode_000023 (24/58) · T=698
+convert episode_000023/observation.images.top_head 0.401 转换 episode_000023 · 视频 top_head
+convert episode_000023/observation.images.hand_left 0.405 转换 episode_000023 · 视频 hand_left
+convert episode_000023/observation.images.hand_right 0.409 转换 episode_000023 · 视频 hand_right
+convert episode_000023 0.414 已写 episode_000023 T=698
+  wrote episode_000023 T=698
+convert episode_000024 0.414 转换 episode_000024 (25/58) · T=721
+convert episode_000024/observation.images.top_head 0.418 转换 episode_000024 · 视频 top_head
+convert episode_000024/observation.images.hand_left 0.422 转换 episode_000024 · 视频 hand_left
+convert episode_000024/observation.images.hand_right 0.427 转换 episode_000024 · 视频 hand_right
+convert episode_000024 0.431 已写 episode_000024 T=721
+  wrote episode_000024 T=721
+convert episode_000025 0.431 转换 episode_000025 (26/58) · T=574
+convert episode_000025/observation.images.top_head 0.435 转换 episode_000025 · 视频 top_head
+convert episode_000025/observation.images.hand_left 0.44 转换 episode_000025 · 视频 hand_left
+convert episode_000025/observation.images.hand_right 0.444 转换 episode_000025 · 视频 hand_right
+convert episode_000025 0.448 已写 episode_000025 T=574
+  wrote episode_000025 T=574
+convert episode_000026 0.448 转换 episode_000026 (27/58) · T=1071
+convert episode_000026/observation.images.top_head 0.453 转换 episode_000026 · 视频 top_head
+convert episode_000026/observation.images.hand_left 0.457 转换 episode_000026 · 视频 hand_left
+convert episode_000026/observation.images.hand_right 0.461 转换 episode_000026 · 视频 hand_right
+convert episode_000026 0.466 已写 episode_000026 T=1071
+  wrote episode_000026 T=1071
+convert episode_000027 0.466 转换 episode_000027 (28/58) · T=870
+convert episode_000027/observation.images.top_head 0.47 转换 episode_000027 · 视频 top_head
+convert episode_000027/observation.images.hand_left 0.474 转换 episode_000027 · 视频 hand_left
+convert episode_000027/observation.images.hand_right 0.478 转换 episode_000027 · 视频 hand_right
+convert episode_000027 0.483 已写 episode_000027 T=870
+  wrote episode_000027 T=870
+convert episode_000028 0.483 转换 episode_000028 (29/58) · T=611
+convert episode_000028/observation.images.top_head 0.487 转换 episode_000028 · 视频 top_head
+convert episode_000028/observation.images.hand_left 0.491 转换 episode_000028 · 视频 hand_left
+convert episode_000028/observation.images.hand_right 0.496 转换 episode_000028 · 视频 hand_right
+convert episode_000028 0.5 已写 episode_000028 T=611
+  wrote episode_000028 T=611
+convert episode_000029 0.5 转换 episode_000029 (30/58) · T=851
+convert episode_000029/observation.images.top_head 0.504 转换 episode_000029 · 视频 top_head
+convert episode_000029/observation.images.hand_left 0.509 转换 episode_000029 · 视频 hand_left
+convert episode_000029/observation.images.hand_right 0.513 转换 episode_000029 · 视频 hand_right
+convert episode_000029 0.517 已写 episode_000029 T=851
+  wrote episode_000029 T=851
+convert episode_000030 0.517 转换 episode_000030 (31/58) · T=766
+convert episode_000030/observation.images.top_head 0.522 转换 episode_000030 · 视频 top_head
+convert episode_000030/observation.images.hand_left 0.526 转换 episode_000030 · 视频 hand_left
+convert episode_000030/observation.images.hand_right 0.53 转换 episode_000030 · 视频 hand_right
+convert episode_000030 0.534 已写 episode_000030 T=766
+  wrote episode_000030 T=766
+convert episode_000031 0.534 转换 episode_000031 (32/58) · T=570
+convert episode_000031/observation.images.top_head 0.539 转换 episode_000031 · 视频 top_head
+convert episode_000031/observation.images.hand_left 0.543 转换 episode_000031 · 视频 hand_left
+convert episode_000031/observation.images.hand_right 0.547 转换 episode_000031 · 视频 hand_right
+convert episode_000031 0.552 已写 episode_000031 T=570
+  wrote episode_000031 T=570
+convert episode_000032 0.552 转换 episode_000032 (33/58) · T=568
+convert episode_000032/observation.images.top_head 0.556 转换 episode_000032 · 视频 top_head
+convert episode_000032/observation.images.hand_left 0.56 转换 episode_000032 · 视频 hand_left
+convert episode_000032/observation.images.hand_right 0.565 转换 episode_000032 · 视频 hand_right
+convert episode_000032 0.569 已写 episode_000032 T=568
+  wrote episode_000032 T=568
+convert episode_000033 0.569 转换 episode_000033 (34/58) · T=695
+convert episode_000033/observation.images.top_head 0.573 转换 episode_000033 · 视频 top_head
+convert episode_000033/observation.images.hand_left 0.578 转换 episode_000033 · 视频 hand_left
+convert episode_000033/observation.images.hand_right 0.582 转换 episode_000033 · 视频 hand_right
+convert episode_000033 0.586 已写 episode_000033 T=695
+  wrote episode_000033 T=695
+convert episode_000034 0.586 转换 episode_000034 (35/58) · T=713
+convert episode_000034/observation.images.top_head 0.591 转换 episode_000034 · 视频 top_head
+convert episode_000034/observation.images.hand_left 0.595 转换 episode_000034 · 视频 hand_left
+convert episode_000034/observation.images.hand_right 0.599 转换 episode_000034 · 视频 hand_right
+convert episode_000034 0.603 已写 episode_000034 T=713
+  wrote episode_000034 T=713
+convert episode_000035 0.603 转换 episode_000035 (36/58) · T=799
+convert episode_000035/observation.images.top_head 0.608 转换 episode_000035 · 视频 top_head
+convert episode_000035/observation.images.hand_left 0.612 转换 episode_000035 · 视频 hand_left
+convert episode_000035/observation.images.hand_right 0.616 转换 episode_000035 · 视频 hand_right
+convert episode_000035 0.621 已写 episode_000035 T=799
+  wrote episode_000035 T=799
+convert episode_000036 0.621 转换 episode_000036 (37/58) · T=609
+convert episode_000036/observation.images.top_head 0.625 转换 episode_000036 · 视频 top_head
+convert episode_000036/observation.images.hand_left 0.629 转换 episode_000036 · 视频 hand_left
+convert episode_000036/observation.images.hand_right 0.634 转换 episode_000036 · 视频 hand_right
+convert episode_000036 0.638 已写 episode_000036 T=609
+  wrote episode_000036 T=609
+convert episode_000037 0.638 转换 episode_000037 (38/58) · T=862
+convert episode_000037/observation.images.top_head 0.642 转换 episode_000037 · 视频 top_head
+convert episode_000037/observation.images.hand_left 0.647 转换 episode_000037 · 视频 hand_left
+convert episode_000037/observation.images.hand_right 0.651 转换 episode_000037 · 视频 hand_right
+convert episode_000037 0.655 已写 episode_000037 T=862
+  wrote episode_000037 T=862
+convert episode_000038 0.655 转换 episode_000038 (39/58) · T=720
+convert episode_000038/observation.images.top_head 0.659 转换 episode_000038 · 视频 top_head
+convert episode_000038/observation.images.hand_left 0.664 转换 episode_000038 · 视频 hand_left
+convert episode_000038/observation.images.hand_right 0.668 转换 episode_000038 · 视频 hand_right
+convert episode_000038 0.672 已写 episode_000038 T=720
+  wrote episode_000038 T=720
+convert episode_000039 0.672 转换 episode_000039 (40/58) · T=684
+convert episode_000039/observation.images.top_head 0.677 转换 episode_000039 · 视频 top_head
+convert episode_000039/observation.images.hand_left 0.681 转换 episode_000039 · 视频 hand_left
+convert episode_000039/observation.images.hand_right 0.685 转换 episode_000039 · 视频 hand_right
+convert episode_000039 0.69 已写 episode_000039 T=684
+  wrote episode_000039 T=684
+convert episode_000040 0.69 转换 episode_000040 (41/58) · T=810
+convert episode_000040/observation.images.top_head 0.694 转换 episode_000040 · 视频 top_head
+convert episode_000040/observation.images.hand_left 0.698 转换 episode_000040 · 视频 hand_left
+convert episode_000040/observation.images.hand_right 0.703 转换 episode_000040 · 视频 hand_right
+convert episode_000040 0.707 已写 episode_000040 T=810
+  wrote episode_000040 T=810
+convert episode_000041 0.707 转换 episode_000041 (42/58) · T=699
+convert episode_000041/observation.images.top_head 0.711 转换 episode_000041 · 视频 top_head
+convert episode_000041/observation.images.hand_left 0.716 转换 episode_000041 · 视频 hand_left
+convert episode_000041/observation.images.hand_right 0.72 转换 episode_000041 · 视频 hand_right
+convert episode_000041 0.724 已写 episode_000041 T=699
+  wrote episode_000041 T=699
+convert episode_000042 0.724 转换 episode_000042 (43/58) · T=554
+convert episode_000042/observation.images.top_head 0.728 转换 episode_000042 · 视频 top_head
+convert episode_000042/observation.images.hand_left 0.733 转换 episode_000042 · 视频 hand_left
+convert episode_000042/observation.images.hand_right 0.737 转换 episode_000042 · 视频 hand_right
+convert episode_000042 0.741 已写 episode_000042 T=554
+  wrote episode_000042 T=554
+convert episode_000043 0.741 转换 episode_000043 (44/58) · T=582
+convert episode_000043/observation.images.top_head 0.746 转换 episode_000043 · 视频 top_head
+convert episode_000043/observation.images.hand_left 0.75 转换 episode_000043 · 视频 hand_left
+convert episode_000043/observation.images.hand_right 0.754 转换 episode_000043 · 视频 hand_right
+convert episode_000043 0.759 已写 episode_000043 T=582
+  wrote episode_000043 T=582
+convert episode_000044 0.759 转换 episode_000044 (45/58) · T=892
+convert episode_000044/observation.images.top_head 0.763 转换 episode_000044 · 视频 top_head
+convert episode_000044/observation.images.hand_left 0.767 转换 episode_000044 · 视频 hand_left
+convert episode_000044/observation.images.hand_right 0.772 转换 episode_000044 · 视频 hand_right
+convert episode_000044 0.776 已写 episode_000044 T=892
+  wrote episode_000044 T=892
+convert episode_000045 0.776 转换 episode_000045 (46/58) · T=923
+convert episode_000045/observation.images.top_head 0.78 转换 episode_000045 · 视频 top_head
+convert episode_000045/observation.images.hand_left 0.784 转换 episode_000045 · 视频 hand_left
+convert episode_000045/observation.images.hand_right 0.789 转换 episode_000045 · 视频 hand_right
+convert episode_000045 0.793 已写 episode_000045 T=923
+  wrote episode_000045 T=923
+convert episode_000046 0.793 转换 episode_000046 (47/58) · T=672
+convert episode_000046/observation.images.top_head 0.797 转换 episode_000046 · 视频 top_head
+convert episode_000046/observation.images.hand_left 0.802 转换 episode_000046 · 视频 hand_left
+convert episode_000046/observation.images.hand_right 0.806 转换 episode_000046 · 视频 hand_right
+convert episode_000046 0.81 已写 episode_000046 T=672
+  wrote episode_000046 T=672
+convert episode_000047 0.81 转换 episode_000047 (48/58) · T=555
+convert episode_000047/observation.images.top_head 0.815 转换 episode_000047 · 视频 top_head
+convert episode_000047/observation.images.hand_left 0.819 转换 episode_000047 · 视频 hand_left
+convert episode_000047/observation.images.hand_right 0.823 转换 episode_000047 · 视频 hand_right
+convert episode_000047 0.828 已写 episode_000047 T=555
+  wrote episode_000047 T=555
+convert episode_000048 0.828 转换 episode_000048 (49/58) · T=686
+convert episode_000048/observation.images.top_head 0.832 转换 episode_000048 · 视频 top_head
+convert episode_000048/observation.images.hand_left 0.836 转换 episode_000048 · 视频 hand_left
+convert episode_000048/observation.images.hand_right 0.841 转换 episode_000048 · 视频 hand_right
+convert episode_000048 0.845 已写 episode_000048 T=686
+  wrote episode_000048 T=686
+convert episode_000049 0.845 转换 episode_000049 (50/58) · T=584
+convert episode_000049/observation.images.top_head 0.849 转换 episode_000049 · 视频 top_head
+convert episode_000049/observation.images.hand_left 0.853 转换 episode_000049 · 视频 hand_left
+convert episode_000049/observation.images.hand_right 0.858 转换 episode_000049 · 视频 hand_right
+convert episode_000049 0.862 已写 episode_000049 T=584
+  wrote episode_000049 T=584
+convert episode_000050 0.862 转换 episode_000050 (51/58) · T=696
+convert episode_000050/observation.images.top_head 0.866 转换 episode_000050 · 视频 top_head
+convert episode_000050/observation.images.hand_left 0.871 转换 episode_000050 · 视频 hand_left
+convert episode_000050/observation.images.hand_right 0.875 转换 episode_000050 · 视频 hand_right
+convert episode_000050 0.879 已写 episode_000050 T=696
+  wrote episode_000050 T=696
+convert episode_000051 0.879 转换 episode_000051 (52/58) · T=571
+convert episode_000051/observation.images.top_head 0.884 转换 episode_000051 · 视频 top_head
+convert episode_000051/observation.images.hand_left 0.888 转换 episode_000051 · 视频 hand_left
+convert episode_000051/observation.images.hand_right 0.892 转换 episode_000051 · 视频 hand_right
+convert episode_000051 0.897 已写 episode_000051 T=571
+  wrote episode_000051 T=571
+convert episode_000052 0.897 转换 episode_000052 (53/58) · T=698
+convert episode_000052/observation.images.top_head 0.901 转换 episode_000052 · 视频 top_head
+convert episode_000052/observation.images.hand_left 0.905 转换 episode_000052 · 视频 hand_left
+convert episode_000052/observation.images.hand_right 0.909 转换 episode_000052 · 视频 hand_right
+convert episode_000052 0.914 已写 episode_000052 T=698
+  wrote episode_000052 T=698
+convert episode_000053 0.914 转换 episode_000053 (54/58) · T=704
+convert episode_000053/observation.images.top_head 0.918 转换 episode_000053 · 视频 top_head
+convert episode_000053/observation.images.hand_left 0.922 转换 episode_000053 · 视频 hand_left
+convert episode_000053/observation.images.hand_right 0.927 转换 episode_000053 · 视频 hand_right
+convert episode_000053 0.931 已写 episode_000053 T=704
+  wrote episode_000053 T=704
+convert episode_000054 0.931 转换 episode_000054 (55/58) · T=595
+convert episode_000054/observation.images.top_head 0.935 转换 episode_000054 · 视频 top_head
+convert episode_000054/observation.images.hand_left 0.94 转换 episode_000054 · 视频 hand_left
+convert episode_000054/observation.images.hand_right 0.944 转换 episode_000054 · 视频 hand_right
+convert episode_000054 0.948 已写 episode_000054 T=595
+  wrote episode_000054 T=595
+convert episode_000055 0.948 转换 episode_000055 (56/58) · T=553
+convert episode_000055/observation.images.top_head 0.953 转换 episode_000055 · 视频 top_head
+convert episode_000055/observation.images.hand_left 0.957 转换 episode_000055 · 视频 hand_left
+convert episode_000055/observation.images.hand_right 0.961 转换 episode_000055 · 视频 hand_right
+convert episode_000055 0.966 已写 episode_000055 T=553
+  wrote episode_000055 T=553
+convert episode_000056 0.966 转换 episode_000056 (57/58) · T=669
+convert episode_000056/observation.images.top_head 0.97 转换 episode_000056 · 视频 top_head
+convert episode_000056/observation.images.hand_left 0.974 转换 episode_000056 · 视频 hand_left
+convert episode_000056/observation.images.hand_right 0.978 转换 episode_000056 · 视频 hand_right
+convert episode_000056 0.983 已写 episode_000056 T=669
+  wrote episode_000056 T=669
+convert episode_000057 0.983 转换 episode_000057 (58/58) · T=646
+convert episode_000057/observation.images.top_head 0.987 转换 episode_000057 · 视频 top_head
+convert episode_000057/observation.images.hand_left 0.991 转换 episode_000057 · 视频 hand_left
+convert episode_000057/observation.images.hand_right 0.996 转换 episode_000057 · 视频 hand_right
+convert episode_000057 1.0 已写 episode_000057 T=646
+  wrote episode_000057 T=646
+convert (done) 1.0 转换完成 · 58 episodes / 41016 frames → /media/lenovo/data/kian/flatten_fold_clothes_1207_lerobot
+DONE episodes= 58 frames= 41016

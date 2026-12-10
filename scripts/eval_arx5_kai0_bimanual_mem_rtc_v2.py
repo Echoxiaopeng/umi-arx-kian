@@ -12,7 +12,7 @@ true short-horizon MEM episode handling:
 Policy server (kai0)::
 
     cd /media/lenovo/data/kian/kai0
-    uv run scripts/serve_kai0_policy_mem.py \\
+    uv run scripts/serve_kai0_policy_mem.py \
       --checkpoint /media/lenovo/data/kian/kai0/checkpoints/pi05_flatten_fold_clothes_mem/<step> \\
       --rtc --port 8000
 
@@ -69,12 +69,14 @@ _V2_PATH = ROOT / "scripts" / "eval_arx5_kai0_bimanual_rtc_v2.py"
 _spec = importlib.util.spec_from_file_location("kai0_bimanual_eval_rtc_v2", _V2_PATH)
 assert _spec is not None and _spec.loader is not None
 _v2 = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _v2  # required for @dataclass in the loaded module
 _spec.loader.exec_module(_v2)
 
 _V1_PATH = ROOT / "scripts" / "eval_arx5_kai0_bimanual.py"
 _spec_v1 = importlib.util.spec_from_file_location("kai0_bimanual_eval_v1_mem", _V1_PATH)
 assert _spec_v1 is not None and _spec_v1.loader is not None
 _v1 = importlib.util.module_from_spec(_spec_v1)
+sys.modules[_spec_v1.name] = _v1
 _spec_v1.loader.exec_module(_v1)
 
 DEFAULT_PROMPT = _v1.DEFAULT_PROMPT

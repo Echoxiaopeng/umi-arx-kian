@@ -110,6 +110,7 @@ _V1_PATH = ROOT / "scripts" / "eval_arx5_kai0_bimanual.py"
 _spec = importlib.util.spec_from_file_location("kai0_bimanual_eval_v1", _V1_PATH)
 assert _spec is not None and _spec.loader is not None
 _v1 = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _v1
 _spec.loader.exec_module(_v1)
 
 ACTION_DIM = 14
