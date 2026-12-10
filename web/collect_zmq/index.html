@@ -218,6 +218,40 @@
       height: 14px;
       flex: 0 0 auto;
     }
+    /* 顶栏「返回主界面」：数采 / 数据管理显示 */
+    #btnHeaderBackHub {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      border-radius: 6px;
+      border: 1px solid color-mix(in srgb, var(--accent, #1f6feb) 55%, var(--border));
+      background: color-mix(in srgb, var(--accent, #1f6feb) 18%, var(--panel));
+      color: var(--text);
+      cursor: pointer;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+    #btnHeaderBackHub:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+    body.viewer-mode #btnHeaderBackHub,
+    body.collect-mode #btnHeaderBackHub {
+      display: inline-flex;
+    }
+    body.library-mode #btnHeaderBackHub,
+    body.browse-mode #btnHeaderBackHub,
+    body.merge-mode #btnHeaderBackHub {
+      display: none;
+    }
+    #btnHeaderBackHub .lib-ico {
+      width: 14px;
+      height: 14px;
+      flex: 0 0 auto;
+    }
     /* 顶栏「返回数据管理」：库管理 / 内容浏览页显示 */
     #btnHeaderLibraryBack {
       display: none;
@@ -2095,6 +2129,22 @@
       </button>
       <button
         type="button"
+        id="btnHeaderBackHub"
+        title="返回主界面（选择数采 / 数据管理）"
+      >
+        <svg class="lib-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M15 18l-6-6 6-6"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        返回主界面
+      </button>
+      <button
+        type="button"
         id="btnHeaderLibraryBack"
         title="返回数据管理（Esc）"
       >
@@ -2149,7 +2199,7 @@
         <button type="button" id="btnEnterManage" class="hub-manage">数据管理</button>
         <button type="button" id="btnHubQuit" class="danger">退出</button>
       </div>
-      <p class="hub-note" id="hubNote">数采需要本机已启动 ZMQ robot server。管理页不连臂，可回看 / 删除 / 裁剪已有 episode，也可切换到其它数据目录。</p>
+      <p class="hub-note" id="hubNote">数采需要本机已启动 ZMQ robot server。进入数采时机械臂可能运动（回 home / init）。管理页不连臂。</p>
       <div class="hub-msg" id="hubMsg"></div>
       <div class="hub-log-wrap" id="hubLogWrap">
         <h3>连接日志</h3>
@@ -2373,7 +2423,7 @@
             <div class="action-group action-group-danger" role="group" aria-label="安全">
               <span class="action-group-label">安全</span>
               <button id="btnEStop" class="danger" title="急停：清空轨迹并保持当前位姿 (X)">X · 急停</button>
-              <button id="btnQuit" class="danger" title="退出采集 (Q)">Q · 退出</button>
+              <button id="btnQuit" class="danger" title="返回主界面并结束本次数采，保持当前位姿 (Q)">Q · 返回主界面</button>
             </div>
           </div>
           <div class="btns" id="replayArmBtns" style="margin-top:6px">
@@ -2458,7 +2508,7 @@
             <button id="btnEpPrev" type="button" title="上一条 episode">‹</button>
             <button id="btnEpNext" type="button" title="下一条 episode">›</button>
             <button id="btnOpenRerun" type="button" class="primary" title="用本机 Rerun / lerobot-dataset-viz 打开当前数据集">用 Rerun 打开</button>
-            <button id="btnBackHub" type="button">返回入口</button>
+            <button id="btnBackHub" type="button" class="primary" title="返回主界面（选择数采 / 数据管理）">返回主界面</button>
             <div class="msg" id="msgView" style="margin:0"></div>
           </div>
           <div class="path-row viz-path-bar" id="vizPathBar" title="输入时会提示子文件夹；回车或点打开加载">
@@ -2652,6 +2702,17 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="motionWarnModal">
+    <div class="modal">
+      <h3>机械臂可能运动</h3>
+      <p id="motionWarnText">即将进入数据采集并连接机械臂，双臂可能运动。请确认周围安全、急停可达后再继续。</p>
+      <div class="btns">
+        <button id="motionWarnYes" class="ok">确认继续</button>
+        <button id="motionWarnNo">取消</button>
       </div>
     </div>
   </div>
@@ -5324,6 +5385,14 @@
           !episodeBrowsePageOpen
       );
       document.body.classList.toggle(
+        "collect-mode",
+        !viewerOnly &&
+          !hubMode &&
+          !mergePageOpen &&
+          !libraryPageOpen &&
+          !episodeBrowsePageOpen
+      );
+      document.body.classList.toggle(
         "library-mode",
         !!libraryPageOpen && !hubMode
       );
@@ -5426,8 +5495,8 @@
         $("btnBackHub").style.display = viewerOnly ? "" : "none";
       }
       $("headerHint").textContent = viewerOnly
-        ? "数据管理 · Space 播放 · 仅可信局域网"
-        : "网页快捷键: P/C/S/D/Q · 仅可信局域网";
+        ? "数据管理 · 顶栏可返回主界面 · Space 播放 · 仅可信局域网"
+        : "网页快捷键: P/C/S/D/Q · 顶栏可返回主界面 · 仅可信局域网";
       $("pageTitle").textContent = viewerOnly ? "ARX5 数据管理" : "ARX5 数据采集";
       document.title = $("pageTitle").textContent;
       if ($("videoHeading")) {
@@ -7783,10 +7852,17 @@
     if ($("btnArmBoth")) $("btnArmBoth").onclick = () => sendReplayArm("both");
     if ($("btnArmL")) $("btnArmL").onclick = () => sendReplayArm("l");
     if ($("btnArmR")) $("btnArmR").onclick = () => sendReplayArm("r");
-    $("btnQuit").onclick = () => postCmd("quit").then(() => setMsg("quit…")).catch(e => setMsg(e.message));
+    const goBackToHub = () => {
+      const action = viewerOnly ? "back_hub" : "quit";
+      const tip = viewerOnly ? "返回主界面…" : "结束数采并返回主界面…";
+      postCmd(action).then(() => setMsg(tip)).catch((e) => setMsg(e.message));
+    };
+    $("btnQuit").onclick = () => goBackToHub();
     if ($("btnBackHub")) {
-      $("btnBackHub").onclick = () =>
-        postCmd("back_hub").then(() => setMsg("返回入口…")).catch(e => setMsg(e.message));
+      $("btnBackHub").onclick = () => goBackToHub();
+    }
+    if ($("btnHeaderBackHub")) {
+      $("btnHeaderBackHub").onclick = () => goBackToHub();
     }
     function wireFoldToggle(boxId, btnId, storageKey) {
       const box = $(boxId);
@@ -8803,16 +8879,49 @@
         if (ev.target === $("fsModal")) closeFsModal();
       });
     }
+    let pendingMotionAction = null; // "enter_collect"
+    const openMotionWarn = (action, text) => {
+      pendingMotionAction = action;
+      if ($("motionWarnText") && text) $("motionWarnText").textContent = text;
+      if ($("motionWarnModal")) $("motionWarnModal").classList.add("show");
+    };
+    const closeMotionWarn = () => {
+      pendingMotionAction = null;
+      if ($("motionWarnModal")) $("motionWarnModal").classList.remove("show");
+    };
+    if ($("motionWarnNo")) {
+      $("motionWarnNo").onclick = () => {
+        closeMotionWarn();
+        setMsg("已取消");
+      };
+    }
+    if ($("motionWarnYes")) {
+      $("motionWarnYes").onclick = () => {
+        const action = pendingMotionAction;
+        closeMotionWarn();
+        if (action === "enter_collect") {
+          renderHubLogs(["正在发送 enter_collect…"]);
+          if ($("hubLogWrap")) $("hubLogWrap").classList.add("show");
+          if ($("hubCard")) $("hubCard").classList.add("hub-connecting");
+          if ($("hubTitle")) $("hubTitle").textContent = "正在启动数据采集";
+          setMsg("正在进入数采（连接机械臂）…");
+          postCmd("enter_collect")
+            .then(() => setMsg("正在连接…（见下方日志）"))
+            .catch(e => setMsg(e.message));
+        }
+      };
+    }
+    if ($("motionWarnModal")) {
+      $("motionWarnModal").addEventListener("click", (ev) => {
+        if (ev.target === $("motionWarnModal")) closeMotionWarn();
+      });
+    }
     if ($("btnEnterCollect")) {
       $("btnEnterCollect").onclick = () => {
-        renderHubLogs(["正在发送 enter_collect…"]);
-        if ($("hubLogWrap")) $("hubLogWrap").classList.add("show");
-        if ($("hubCard")) $("hubCard").classList.add("hub-connecting");
-        if ($("hubTitle")) $("hubTitle").textContent = "正在启动数据采集";
-        setMsg("正在进入数采（连接机械臂）…");
-        postCmd("enter_collect")
-          .then(() => setMsg("正在连接…（见下方日志）"))
-          .catch(e => setMsg(e.message));
+        openMotionWarn(
+          "enter_collect",
+          "即将进入数据采集并连接机械臂，双臂可能运动。请确认周围安全、急停可达后再继续。"
+        );
       };
     }
     if ($("btnEnterManage")) {

@@ -37,17 +37,15 @@ D435 画面预处理（训练 / 推理必须一致）
 ---------------------------------------------------------------------------
 
 依赖:
-  - 两个已启动的 ZMQ 机械臂服务（eef_link + ee2tcp）
+  - 两个已启动的 ZMQ 机械臂服务（eef_link + ee2tcp；默认 8765/8766）
   - pip install pyrealsense2
   - 两路腕部相机在 /dev/v4l/by-id（脚本会过滤 RealSense 节点）
 
-起服务示例:
-    python python/communication/zmq_server_ac_one.py X5 can3 \\
-        --gripper-open-readout -3.51 --gripper-width 0.085
-    # 第二臂换端口（按你的 server 参数）:
-    python python/communication/zmq_server_ac_one.py X5 can1 \\
-        --gripper-open-readout -3.51 --gripper-width 0.085
-    # 确保分别监听 8765 / 8766
+起服务示例（另开终端，conda arx-py310 + arx5-sdk）:
+    python python/communication/zmq_server.py X5_umi can0 --port 8765 \\
+        --no-idle-reset-home --no_cmd_timeout 0
+    python python/communication/zmq_server.py X5_umi can1 --port 8766 \\
+        --no-idle-reset-home --no_cmd_timeout 0
 
 用法:
  # 并确保: pip install pyrealsense2
@@ -89,7 +87,7 @@ D435 画面预处理（训练 / 推理必须一致）
 
 输出:
   action (T, 14)；robot{0,1}_*；camera{0,1,2}_rgb；camera1_depth（uint16 mm）
-  videos/{ep}/0.mp4, 1.mp4(D435 RGB 已调色), 2.mp4
+  videos/{ep}/0.mp4, 1.mp4(D435 RGB 已调色), 2.mp4（可用 --no_save_videos 跳过以加快保存）
 
 Author: Kian
 """
@@ -100,6 +98,9 @@ import contextlib
 import os
 import select
 import shutil
+import signal
+import socket
+import subprocess
 import sys
 import termios
 import threading
@@ -720,10 +721,13 @@ def record_pose_action(
 
 def abort_episode(env: Arx5EnvWithImages) -> None:
     """停止录制且不写入 zarr（避免空 episode 时 drop 误删上一条）。"""
-    try:
-        env.camera.stop_recording()
-    except Exception as exc:  # noqa: BLE001
-        print(f"stop_recording warning: {exc}")
+    if bool(getattr(env, "_episode_record_video", False)):
+        try:
+            env.camera.stop_recording()
+        except Exception as exc:  # noqa: BLE001
+            print(f"stop_recording warning: {exc}")
+    if hasattr(env, "_episode_record_video"):
+        env._episode_record_video = False
 
     episode_id = env.replay_buffer.n_episodes
     video_dir = env.video_dir.joinpath(str(episode_id))
@@ -1576,13 +1580,28 @@ def schedule_trim_episode(
     return True
 
 
-def save_episode(env: Arx5EnvWithImages, episode_id: int) -> bool:
-    """保存并验证 zarr/video 同时成功；任一侧失败则不保留该 episode。"""
+def save_episode(
+    env: Arx5EnvWithImages,
+    episode_id: int,
+    *,
+    require_video: bool | None = None,
+) -> bool:
+    """保存并验证 zarr（及可选 video）成功；失败则不保留该 episode。
+
+    ``require_video`` 默认跟本集是否开了 mp4 录制（``env._episode_record_video``）。
+    ``--no_save_videos`` 时允许只写 zarr。
+    """
     if env.replay_buffer.n_episodes != episode_id:
         raise RuntimeError(
             f"Episode ID changed before save: expected {episode_id}, "
             f"got {env.replay_buffer.n_episodes}."
         )
+
+    expect_video = (
+        bool(require_video)
+        if require_video is not None
+        else bool(getattr(env, "_episode_record_video", True))
+    )
 
     video_dir = env.video_dir.joinpath(str(episode_id))
     try:
@@ -1610,17 +1629,18 @@ def save_episode(env: Arx5EnvWithImages, episode_id: int) -> bool:
             f"(expected {episode_id + 1})."
         )
 
-    video_files = list(video_dir.glob("*.mp4")) if video_dir.exists() else []
-    if not video_files:
-        # 当前调用刚写入的必定是最后一条，因此可以安全回滚。
-        env.replay_buffer.drop_episode()
-        if video_dir.exists():
-            shutil.rmtree(str(video_dir))
-        print(
-            f"Episode {episode_id} video was not created; "
-            "zarr episode rolled back."
-        )
-        return False
+    if expect_video:
+        video_files = list(video_dir.glob("*.mp4")) if video_dir.exists() else []
+        if not video_files:
+            # 当前调用刚写入的必定是最后一条，因此可以安全回滚。
+            env.replay_buffer.drop_episode()
+            if video_dir.exists():
+                shutil.rmtree(str(video_dir))
+            print(
+                f"Episode {episode_id} video was not created; "
+                "zarr episode rolled back."
+            )
+            return False
 
     return True
 
@@ -2146,12 +2166,19 @@ def leave_drag_before_quit(
     env: Arx5EnvWithImages,
     *,
     zero_force_active: bool = False,
+    home_targets: list[tuple[np.ndarray, float | None]] | None = None,
+    frequency: float = 20.0,
+    duration: float = 3.0,
+    web_state=None,
 ) -> None:
-    """按 Q 退出：若在拖拽中则软退出控制，停留在当前位置，不回 init/home。"""
+    """按 Q / 返回主界面：若在拖拽中则软退出控制，停留在当前位置，不回 home。"""
+    del home_targets, frequency, duration  # 保留参数兼容旧调用
     if not zero_force_active:
         print("Quit — stay at current pose (no home move).")
+        _web_log(web_state, "退出：保持当前位置（不回 home）")
         return
     print("Quit — leave drag, stay at current pose (no home move).")
+    _web_log(web_state, "退出拖拽，保持当前位置（不回 home）")
     if hasattr(env, "set_end_control"):
         try:
             env.set_end_control()
@@ -4857,6 +4884,298 @@ def run_viewer_only(
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# SKD ZMQ auto start/stop (arx-py310 + zmq_server.py X5_umi)
+# ---------------------------------------------------------------------------
+_DEFAULT_ZMQ_SDK_ROOT = "/home/lenovo/kian/arx5-sdk"
+_DEFAULT_ZMQ_CONDA_ENV = "arx-py310"
+_DEFAULT_ZMQ_MODEL = "X5_umi"
+_DEFAULT_ZMQ_CANS = "can0,can1"
+_owned_zmq_procs: list[subprocess.Popen] = []
+_owned_zmq_ports: list[int] = []
+_owned_zmq_lock = threading.Lock()
+
+
+def parse_zmq_cans(text: str, n_ports: int) -> list[str]:
+    cans = [c.strip() for c in str(text).split(",") if c.strip()]
+    if len(cans) != int(n_ports):
+        raise ValueError(
+            f"--zmq_cans 需与 --robot_ports 数量一致（{n_ports}），收到 {cans}"
+        )
+    return cans
+
+
+def _zmq_port_open(host: str, port: int, timeout: float = 0.35) -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=float(timeout)):
+            return True
+    except OSError:
+        return False
+
+
+def _zmq_log_tail(path: Path, n_lines: int = 40) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    return "\n".join(lines[-int(n_lines) :])
+
+
+def _zmq_listener_pids(port: int) -> list[int]:
+    """PIDs listening on TCP port (best-effort via lsof / fuser / ss)."""
+    pids: set[int] = set()
+    port_i = int(port)
+    cmds = [
+        ["lsof", f"-tiTCP:{port_i}", "-sTCP:LISTEN"],
+        ["fuser", f"{port_i}/tcp"],
+    ]
+    for cmd in cmds:
+        if shutil.which(cmd[0]) is None:
+            continue
+        try:
+            out = subprocess.check_output(
+                cmd, stderr=subprocess.DEVNULL, text=True, timeout=3.0
+            )
+        except (subprocess.SubprocessError, OSError):
+            continue
+        for tok in out.replace("\n", " ").split():
+            tok = tok.strip()
+            if tok.isdigit():
+                pids.add(int(tok))
+        if pids:
+            return sorted(pids)
+    # ss fallback: parse "users:((...,pid=1234,...))"
+    if shutil.which("ss") is not None:
+        try:
+            out = subprocess.check_output(
+                ["ss", "-lptn", f"sport = :{port_i}"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3.0,
+            )
+        except (subprocess.SubprocessError, OSError):
+            out = ""
+        for part in out.replace(",", " ").split():
+            if part.startswith("pid="):
+                num = part[4:].split(")")[0]
+                if num.isdigit():
+                    pids.add(int(num))
+    return sorted(pids)
+
+
+def _signal_pid_tree(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+    except OSError:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            return
+
+
+def _kill_pids(pids: list[int], *, log_fn=None, wait_s: float = 2.0) -> None:
+    alive: list[int] = []
+    for pid in pids:
+        if pid <= 0 or pid == os.getpid():
+            continue
+        if log_fn is not None:
+            log_fn(f"[zmq] SIGTERM pid={pid}")
+        _signal_pid_tree(pid, signal.SIGTERM)
+        alive.append(pid)
+    deadline = time.monotonic() + float(wait_s)
+    while alive and time.monotonic() < deadline:
+        still = []
+        for pid in alive:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                still.append(pid)
+            else:
+                still.append(pid)
+        alive = still
+        if alive:
+            time.sleep(0.15)
+    for pid in alive:
+        if log_fn is not None:
+            log_fn(f"[zmq] SIGKILL pid={pid}")
+        _signal_pid_tree(pid, signal.SIGKILL)
+
+
+def kill_listeners_on_ports(ports: list[int], *, log_fn=None) -> None:
+    for port in ports:
+        pids = _zmq_listener_pids(int(port))
+        if not pids:
+            continue
+        if log_fn is not None:
+            log_fn(f"[zmq] 端口 {port} 仍有监听进程 {pids}，正在停止…")
+        _kill_pids(pids, log_fn=log_fn)
+        # brief wait for TIME_WAIT / bind release
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 2.0:
+            if not _zmq_listener_pids(int(port)) and not _zmq_port_open(
+                "127.0.0.1", int(port)
+            ):
+                break
+            time.sleep(0.1)
+
+
+def stop_skd_zmq_servers(
+    ports: list[int] | None = None,
+    *,
+    log_fn=None,
+) -> None:
+    """Stop owned ZMQ children and any remaining listeners on the given ports."""
+    global _owned_zmq_procs, _owned_zmq_ports
+    with _owned_zmq_lock:
+        procs = list(_owned_zmq_procs)
+        owned_ports = list(_owned_zmq_ports)
+        _owned_zmq_procs = []
+        _owned_zmq_ports = []
+    stop_ports = [int(p) for p in (ports if ports is not None else owned_ports)]
+    if log_fn is not None:
+        log_fn(f"[zmq] 停止 ZMQ 服务 ports={stop_ports or owned_ports}")
+    pids: list[int] = []
+    for proc in procs:
+        if proc.poll() is None and proc.pid:
+            pids.append(int(proc.pid))
+    if pids:
+        _kill_pids(pids, log_fn=log_fn)
+    if stop_ports:
+        kill_listeners_on_ports(stop_ports, log_fn=log_fn)
+
+
+def start_skd_zmq_servers(
+    *,
+    ports: list[int],
+    cans: list[str],
+    output: str | Path,
+    robot_ip: str = "127.0.0.1",
+    sdk_root: str = _DEFAULT_ZMQ_SDK_ROOT,
+    conda_env: str = _DEFAULT_ZMQ_CONDA_ENV,
+    model: str = _DEFAULT_ZMQ_MODEL,
+    ready_timeout: float = 20.0,
+    log_fn=None,
+) -> None:
+    """Force-stop existing listeners on ports, spawn SKD zmq_server, wait until ready."""
+    global _owned_zmq_procs, _owned_zmq_ports
+
+    def _log(msg: str) -> None:
+        if log_fn is not None:
+            log_fn(msg)
+        else:
+            print(msg)
+
+    if len(ports) != len(cans):
+        raise ValueError(f"ports/cans 数量不一致: {ports} vs {cans}")
+
+    sdk = Path(sdk_root).expanduser().resolve()
+    server_py = sdk / "python" / "communication" / "zmq_server.py"
+    if not server_py.is_file():
+        raise RuntimeError(f"找不到 zmq_server.py: {server_py}")
+    if shutil.which("conda") is None:
+        raise RuntimeError("找不到 conda（启动 ZMQ 需要 conda run）")
+
+    out_dir = Path(output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    _log("ZMQ 启动中，机械臂可能运动，请注意安全")
+    stop_skd_zmq_servers(list(ports), log_fn=_log)
+
+    new_procs: list[subprocess.Popen] = []
+    log_paths: list[Path] = []
+    try:
+        for can, port in zip(cans, ports):
+            log_path = out_dir / f"zmq_server_{int(port)}.log"
+            log_paths.append(log_path)
+            argv = [
+                "conda",
+                "run",
+                "-n",
+                str(conda_env),
+                "--no-capture-output",
+                "python",
+                "python/communication/zmq_server.py",
+                str(model),
+                str(can),
+                "--port",
+                str(int(port)),
+                "--no-idle-reset-home",
+                "--no_cmd_timeout",
+                "0",
+            ]
+            _log(f"[zmq] spawn: cwd={sdk} {' '.join(argv)}")
+            log_f = open(log_path, "w", encoding="utf-8")  # noqa: SIM115
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    cwd=str(sdk),
+                    stdout=log_f,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            except OSError:
+                log_f.close()
+                raise
+            # detach fd from Python so child keeps writing after we drop ref
+            log_f.close()
+            new_procs.append(proc)
+            _log(f"[zmq] started pid={proc.pid} {can} → :{port}  log={log_path}")
+
+        with _owned_zmq_lock:
+            _owned_zmq_procs = list(new_procs)
+            _owned_zmq_ports = [int(p) for p in ports]
+
+        host = str(robot_ip) if robot_ip else "127.0.0.1"
+        if host in ("0.0.0.0", "::"):
+            host = "127.0.0.1"
+        deadline = time.monotonic() + float(ready_timeout)
+        pending = {int(p) for p in ports}
+        while pending and time.monotonic() < deadline:
+            for proc, port, log_path in zip(new_procs, ports, log_paths):
+                port_i = int(port)
+                if port_i not in pending:
+                    continue
+                if proc.poll() is not None:
+                    tail = _zmq_log_tail(log_path)
+                    raise RuntimeError(
+                        f"ZMQ 进程提前退出 port={port_i} rc={proc.returncode} "
+                        f"log={log_path}"
+                        + (f"\n--- log tail ---\n{tail}" if tail else "")
+                    )
+                if _zmq_port_open(host, port_i):
+                    pending.discard(port_i)
+                    _log(f"[zmq] ready :{port_i}")
+            if pending:
+                time.sleep(0.25)
+        if pending:
+            tails = []
+            for port, log_path in zip(ports, log_paths):
+                if int(port) in pending:
+                    t = _zmq_log_tail(log_path)
+                    if t:
+                        tails.append(f"--- :{port} {log_path} ---\n{t}")
+            raise RuntimeError(
+                f"ZMQ 就绪超时（{ready_timeout:.0f}s），未就绪端口={sorted(pending)}"
+                + ("\n" + "\n".join(tails) if tails else "")
+            )
+        _log(f"[zmq] 两端就绪 {host}:{list(ports)}")
+    except Exception:
+        stop_skd_zmq_servers(list(ports), log_fn=_log)
+        raise
+
+
 def _hub_reset_state(web_state, output: str, message: str = "") -> None:
     """把 SharedCollectState 切回 HUB 选择页。"""
     web_state.env = None
@@ -4932,6 +5251,50 @@ def run_web_hub(
     print(f"Open hub: http://127.0.0.1:{web_port}/")
     phase = "hub"  # hub | manage
 
+    def _hub_zmq_ports() -> list[int]:
+        raw = collect_kwargs.get("robot_ports", "8765,8766")
+        if isinstance(raw, str):
+            return parse_robot_ports(raw)
+        return [int(p) for p in raw]
+
+    def _hub_stop_zmq(reason: str = "") -> None:
+        if not bool(collect_kwargs.get("auto_zmq", False)):
+            return
+        msg = f"[hub] 停止 ZMQ{(' · ' + reason) if reason else ''}"
+        _web_log(web_state, msg)
+        try:
+            stop_skd_zmq_servers(_hub_zmq_ports(), log_fn=lambda m: _web_log(web_state, m))
+        except Exception as exc:  # noqa: BLE001
+            _web_log(web_state, f"[hub] 停止 ZMQ 异常: {exc}")
+
+    def _hub_restart_zmq() -> None:
+        if not bool(collect_kwargs.get("auto_zmq", False)):
+            _web_log(web_state, "[hub] auto_zmq 已关闭，跳过重启")
+            return
+        ports = _hub_zmq_ports()
+        cans = parse_zmq_cans(
+            str(collect_kwargs.get("zmq_cans", _DEFAULT_ZMQ_CANS)),
+            len(ports),
+        )
+        _web_log(web_state, "ZMQ 启动中，机械臂可能运动，请注意安全")
+        start_skd_zmq_servers(
+            ports=ports,
+            cans=cans,
+            output=output,
+            robot_ip=str(collect_kwargs.get("robot_ip", "127.0.0.1")),
+            sdk_root=str(
+                collect_kwargs.get("zmq_sdk_root", _DEFAULT_ZMQ_SDK_ROOT)
+            ),
+            conda_env=str(
+                collect_kwargs.get("zmq_conda_env", _DEFAULT_ZMQ_CONDA_ENV)
+            ),
+            model=str(collect_kwargs.get("zmq_model", _DEFAULT_ZMQ_MODEL)),
+            ready_timeout=float(
+                collect_kwargs.get("zmq_ready_timeout", 20.0)
+            ),
+            log_fn=lambda m: _web_log(web_state, m),
+        )
+
     def return_to_hub(message: str = "", *, keep_logs: bool = False) -> None:
         nonlocal phase
         if not keep_logs and hasattr(web_state, "clear_logs"):
@@ -4946,9 +5309,25 @@ def run_web_hub(
                 action = cmd.get("action")
                 if action == "quit":
                     print("Quit hub.")
+                    _hub_stop_zmq("quit")
                     return
 
                 if phase == "hub":
+                    if action == "restart_zmq":
+                        if hasattr(web_state, "clear_logs"):
+                            web_state.clear_logs()
+                        _web_log(web_state, "收到「重启 ZMQ」请求")
+                        try:
+                            _hub_restart_zmq()
+                            web_state.update(message="ZMQ 已重启并就绪")
+                            _web_log(web_state, "ZMQ 重启完成")
+                        except Exception as exc:  # noqa: BLE001
+                            err = f"ZMQ 重启失败: {exc}"
+                            print(f"[hub] {err}")
+                            _web_log(web_state, err)
+                            _hub_stop_zmq("restart failed")
+                            web_state.update(message=err)
+                        continue
                     if action == "enter_manage":
                         if hasattr(web_state, "clear_logs"):
                             web_state.clear_logs()
@@ -5201,7 +5580,14 @@ def run_web_hub(
                 ):
                     web_state.update(message="正在处理数据，请稍候…")
                     continue
-                if action in ("drag_toggle", "start", "save", "drop", "enter_collect"):
+                if action in (
+                    "drag_toggle",
+                    "start",
+                    "save",
+                    "drop",
+                    "enter_collect",
+                    "restart_zmq",
+                ):
                     web_state.update(
                         message="viewer: collect controls disabled（返回入口后再选数采）"
                     )
@@ -5233,6 +5619,10 @@ def run_web_hub(
     except KeyboardInterrupt:
         print("\nInterrupted — closing hub.")
     finally:
+        try:
+            _hub_stop_zmq("hub exit")
+        except Exception:
+            pass
         if server is not None:
             server.stop()
 
@@ -5254,6 +5644,7 @@ def run_collect_session(
     max_duration,
     terminal_keys,
     save_images,
+    save_videos=True,
     init_pose,
     no_init_pose,
     init_delta,
@@ -5286,6 +5677,12 @@ def run_collect_session(
     no_grip_gesture=False,
     replay_approach=2.5,
     drag_profile="light",
+    auto_zmq=False,
+    zmq_sdk_root=_DEFAULT_ZMQ_SDK_ROOT,
+    zmq_conda_env=_DEFAULT_ZMQ_CONDA_ENV,
+    zmq_model=_DEFAULT_ZMQ_MODEL,
+    zmq_cans=_DEFAULT_ZMQ_CANS,
+    zmq_ready_timeout=20.0,
 ) -> None:
     """连接机械臂 + 相机，跑一轮数采会话；Q / 网页 quit 后返回（不退出进程）。
 
@@ -5328,10 +5725,21 @@ def run_collect_session(
     else:
         gripper_target = None  # delta 路径里再算；绝对路径可 keep
 
+    zmq_cans_list: list[str] | None = None
+    if auto_zmq:
+        zmq_cans_list = parse_zmq_cans(str(zmq_cans), len(robot_ports_list))
+
     print("=" * 60)
     print("ARX5 Bimanual Drag Collection (ZMQ + GoPro×2 + D435)")
     print(f"  output     : {output}")
     print(f"  zmq        : {robot_ip}:{robot_ports_list}  (left,right)")
+    if auto_zmq:
+        print(
+            f"  auto_zmq   : ON  model={zmq_model} cans={zmq_cans_list} "
+            f"env={zmq_conda_env} sdk={zmq_sdk_root}"
+        )
+    else:
+        print("  auto_zmq   : OFF (expect external zmq_server)")
     print(f"  frequency  : {frequency} Hz")
     print(f"  n_robots   : {n_robots}")
     print(f"  wrist cams : reorder={camera_reorder_list} -> camera0/camera2")
@@ -5345,6 +5753,7 @@ def run_collect_session(
         f"hue={rs_color_hue_shift:.1f}"
     )
     print(f"  save_images: {save_images}")
+    print(f"  save_videos: {save_videos}")
     print("  frame      : eef_link + ee2tcp (ZMQ)")
     print("  gripper    : physical opening (larger = more open)")
     if no_init_pose:
@@ -5413,10 +5822,10 @@ def run_collect_session(
         )
         _web_log(
             web_state,
-            f"配置: {frequency} Hz · wrist={camera_reorder} · D435 depth={save_depth}",
+            f"配置: {frequency} Hz · wrist={camera_reorder} · D435 depth={save_depth} "
+            f"· images={save_images} · videos={save_videos}",
         )
         _web_log(web_state, f"ZMQ 地址: {robot_ip}:{robot_ports_list}")
-        _web_log(web_state, "正在创建 Arx5EnvBimanualRS（双臂 + GoPro×2 + D435）…")
 
     def _stop_web_if_owned() -> None:
         nonlocal web_server
@@ -5426,6 +5835,21 @@ def run_collect_session(
             except Exception:
                 pass
             web_server = None
+
+    def _session_stop_zmq(reason: str = "") -> None:
+        if not auto_zmq:
+            return
+        _web_log(
+            web_state,
+            f"[zmq] 退出数采，停止 ZMQ{(' · ' + reason) if reason else ''}",
+        )
+        try:
+            stop_skd_zmq_servers(
+                robot_ports_list,
+                log_fn=lambda m: _web_log(web_state, m),
+            )
+        except Exception as exc:  # noqa: BLE001
+            _web_log(web_state, f"[zmq] 停止异常: {exc}")
 
     # --web：只用网页快捷键，不启 pynput（本机开显示器时按 P 会网页+pynput 双触发，
     # 进拖拽又立刻退出）。SSH 终端键请加 --terminal_keys。
@@ -5448,6 +5872,27 @@ def run_collect_session(
         key_source_is_term = False
 
     try:
+        if auto_zmq:
+            assert zmq_cans_list is not None
+            if not web:
+                print(
+                    "WARNING: 即将启动 / 重启机械臂 ZMQ 服务，双臂可能运动。"
+                    "请确认周围安全、急停可达。"
+                )
+            start_skd_zmq_servers(
+                ports=robot_ports_list,
+                cans=zmq_cans_list,
+                output=output,
+                robot_ip=str(robot_ip),
+                sdk_root=str(zmq_sdk_root),
+                conda_env=str(zmq_conda_env),
+                model=str(zmq_model),
+                ready_timeout=float(zmq_ready_timeout),
+                log_fn=lambda m: _web_log(web_state, m),
+            )
+
+        _web_log(web_state, "正在创建 Arx5EnvBimanualRS（双臂 + GoPro×2 + D435）…")
+
         with SharedMemoryManager() as shm_manager:
             with key_ctx as key_counter, term_ctx as term_keys, Arx5EnvWithImages(
                 output_dir=output,
@@ -5521,7 +5966,7 @@ def run_collect_session(
                 while not env.is_ready:
                     if web_cmds is not None:
                         for cmd in web_cmds.drain():
-                            if cmd.get("action") == "quit":
+                            if cmd.get("action") in ("quit", "back_hub"):
                                 _web_log(web_state, "用户取消连接")
                                 raise RuntimeError("用户取消连接")
                     now = time.monotonic()
@@ -5608,10 +6053,17 @@ def run_collect_session(
                     if not keep_gripper and init_targets:
                         gripper_target = float(init_targets[0][1])
 
-                # Q 回的是微调后的位姿，不是 reset 后的裸 home（避免大姿态跳变）
+                # 启动后位姿（回放/回 init 等仍可用）；Q 退出不回 home
                 home_targets = capture_robot_pose_targets(env)
                 _web_log(web_state, "启动完成 · 可开始采集（P/C）")
-                print("Quit-home pose captured (post-init; used when pressing Q).")
+                print("Post-init pose captured (Q quit stays at current pose).")
+
+                def _quit_stay() -> None:
+                    leave_drag_before_quit(
+                        env,
+                        zero_force_active=zero_force_active,
+                        web_state=web_state,
+                    )
 
                 zero_force_active = False
                 pose_print_enabled = False
@@ -5906,7 +6358,7 @@ def run_collect_session(
                     start = False
                     for cmd in web_cmds.drain():
                         action = cmd.get("action")
-                        if action == "quit":
+                        if action in ("quit", "back_hub"):
                             return False, True
                         if action == "estop":
                             do_estop()
@@ -6199,10 +6651,7 @@ def run_collect_session(
                         web_start, web_quit = handle_idle_web_cmds()
                         if web_quit:
                             print("Quit.")
-                            leave_drag_before_quit(
-                                env,
-                                zero_force_active=zero_force_active,
-                            )
+                            _quit_stay()
                             _stop_web_if_owned()
                             return
                         if web_start:
@@ -6211,10 +6660,7 @@ def run_collect_session(
                         for key_stroke in drain_keys(key_source):
                             if key_stroke == KeyCode(char="q"):
                                 print("Quit.")
-                                leave_drag_before_quit(
-                                    env,
-                                    zero_force_active=zero_force_active,
-                                )
+                                _quit_stay()
                                 _stop_web_if_owned()
                                 return
 
@@ -6541,7 +6987,9 @@ def run_collect_session(
                         )
                     if web_state is not None:
                         web_state.clear_live_series()
-                    env.start_episode(eval_t_start)
+                    env.start_episode(
+                        eval_t_start, record_video=bool(save_videos)
+                    )
                     if not save_images:
                         env.image_accumulator = None
 
@@ -6581,16 +7029,13 @@ def run_collect_session(
                                                 mode="SAVING",
                                                 message="正在丢弃当前 episode…",
                                             )
-                                    elif action == "quit":
+                                    elif action in ("quit", "back_hub"):
                                         print(
-                                            "Quit requested — abort current episode, "
+                                            "Back to hub — abort episode, "
                                             "stay at pose."
                                         )
                                         abort_episode(env)
-                                        leave_drag_before_quit(
-                                            env,
-                                            zero_force_active=zero_force_active,
-                                        )
+                                        _quit_stay()
                                         _stop_web_if_owned()
                                         return
                                     elif action in ("start", "drag_toggle"):
@@ -6645,12 +7090,12 @@ def run_collect_session(
                                     else:
                                         print("Pose print OFF.")
                                 elif key_stroke == KeyCode(char="q"):
-                                    print("Quit requested — abort current episode, stay at pose.")
-                                    abort_episode(env)
-                                    leave_drag_before_quit(
-                                        env,
-                                        zero_force_active=zero_force_active,
+                                    print(
+                                        "Quit requested — abort current episode, "
+                                        "stay at pose."
                                     )
+                                    abort_episode(env)
+                                    _quit_stay()
                                     _stop_web_if_owned()
                                     return
 
@@ -6936,8 +7381,10 @@ def run_collect_session(
         _stop_web_if_owned()
         raise
     finally:
-        # hub 复用时不关 server；仅 --collect_direct 自建的才停
-        pass
+        # 退出数采会话时停掉本次数采拉起的 ZMQ；hub 网页服务由 hub 自己管
+        _session_stop_zmq("session end")
+        if own_web_server:
+            _stop_web_if_owned()
 
 
 @click.command()
@@ -7039,7 +7486,13 @@ def run_collect_session(
 @click.option(
     "--save_images/--no_save_images",
     default=True,
-    help="是否把 RGB 写入 zarr（默认开；视频始终保存）",
+    help="是否把 RGB/depth 写入 zarr（默认开）",
+)
+@click.option(
+    "--save_videos/--no_save_videos",
+    default=True,
+    show_default=True,
+    help="是否实时编码 videos/{ep}/*.mp4（关掉可明显加快保存；仍可保留 zarr 图像）",
 )
 @click.option(
     "--init_pose",
@@ -7121,7 +7574,7 @@ def run_collect_session(
     default=3.0,
     type=float,
     show_default=True,
-    help="（已弃用）按 Q 不再回 home；保留参数仅兼容旧命令行",
+    help="（已弃用）按 Q 不回 home；保留参数仅兼容旧命令行",
 )
 @click.option(
     "--web",
@@ -7187,6 +7640,43 @@ def run_collect_session(
     show_default=True,
     help="回放前缓动到 episode 起点的时长（秒）",
 )
+@click.option(
+    "--auto_zmq/--no_auto_zmq",
+    default=False,
+    show_default=True,
+    help="（可选）进入数采时自动启停 SKD ZMQ；默认关，需自行先起 zmq_server",
+)
+@click.option(
+    "--zmq_sdk_root",
+    default=_DEFAULT_ZMQ_SDK_ROOT,
+    show_default=True,
+    help="arx5-sdk 根目录（含 python/communication/zmq_server.py）",
+)
+@click.option(
+    "--zmq_conda_env",
+    default=_DEFAULT_ZMQ_CONDA_ENV,
+    show_default=True,
+    help="启动 zmq_server 用的 conda 环境名",
+)
+@click.option(
+    "--zmq_model",
+    default=_DEFAULT_ZMQ_MODEL,
+    show_default=True,
+    help="zmq_server 模型参数（如 X5_umi）",
+)
+@click.option(
+    "--zmq_cans",
+    default=_DEFAULT_ZMQ_CANS,
+    show_default=True,
+    help="左右臂 CAN 接口，逗号分隔（与 --robot_ports 一一对应）",
+)
+@click.option(
+    "--zmq_ready_timeout",
+    default=20.0,
+    type=float,
+    show_default=True,
+    help="等待 ZMQ 端口就绪的超时（秒）",
+)
 def main(
     output,
     robot_ip,
@@ -7212,6 +7702,7 @@ def main(
     max_duration,
     terminal_keys,
     save_images,
+    save_videos,
     init_pose,
     no_init_pose,
     init_delta,
@@ -7234,6 +7725,12 @@ def main(
     grip_gesture_window,
     no_grip_gesture,
     replay_approach,
+    auto_zmq,
+    zmq_sdk_root,
+    zmq_conda_env,
+    zmq_model,
+    zmq_cans,
+    zmq_ready_timeout,
 ):
     if viewer_only:
         run_viewer_only(
@@ -7268,6 +7765,7 @@ def main(
         max_duration=max_duration,
         terminal_keys=terminal_keys,
         save_images=save_images,
+        save_videos=save_videos,
         init_pose=init_pose,
         no_init_pose=no_init_pose,
         init_delta=init_delta,
@@ -7288,6 +7786,12 @@ def main(
         grip_gesture_window=grip_gesture_window,
         no_grip_gesture=no_grip_gesture,
         replay_approach=replay_approach,
+        auto_zmq=auto_zmq,
+        zmq_sdk_root=zmq_sdk_root,
+        zmq_conda_env=zmq_conda_env,
+        zmq_model=zmq_model,
+        zmq_cans=zmq_cans,
+        zmq_ready_timeout=zmq_ready_timeout,
     )
 
     # --web 默认进 hub；--collect_direct 跳过选择页直连数采
