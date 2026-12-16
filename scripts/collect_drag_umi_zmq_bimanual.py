@@ -894,21 +894,35 @@ def truncate_episode_before(env: Arx5EnvWithImages, cutoff_t: float) -> int:
     return keep_actions
 
 
-def check_episode_alignment(env) -> None:
-    """启动采集前校验编号，并清理异常退出遗留的孤立视频目录。"""
+def check_episode_alignment(env, *, require_videos: bool = True) -> None:
+    """启动采集前校验编号，并清理异常退出遗留的孤立视频目录。
+
+    ``require_videos=False``（``--no_save_videos``）时允许 zarr 有 episode
+    但没有 ``videos/{id}/``，只清理孤立视频目录。
+    """
     n_episodes = env.replay_buffer.n_episodes
     expected_ids = set(range(n_episodes))
-    video_ids = {
-        int(path.name)
-        for path in env.video_dir.iterdir()
-        if path.is_dir() and path.name.isdigit()
-    }
+    if not env.video_dir.exists():
+        video_ids: set[int] = set()
+    else:
+        video_ids = {
+            int(path.name)
+            for path in env.video_dir.iterdir()
+            if path.is_dir() and path.name.isdigit()
+        }
 
     missing_video_ids = sorted(expected_ids - video_ids)
     if missing_video_ids:
-        raise RuntimeError(
-            "replay_buffer.zarr 中存在没有对应视频的 episode："
-            f"{missing_video_ids}。请先修复输出目录，避免继续采集后编号错位。"
+        if require_videos:
+            raise RuntimeError(
+                "replay_buffer.zarr 中存在没有对应视频的 episode："
+                f"{missing_video_ids}。请先修复输出目录，避免继续采集后编号错位。"
+                "若本目录用 --no_save_videos 采集，请继续加该参数。"
+            )
+        print(
+            f"[align] --no_save_videos: skip missing videos for episodes "
+            f"{missing_video_ids[:8]}{'…' if len(missing_video_ids) > 8 else ''} "
+            f"({len(missing_video_ids)} total)"
         )
 
     orphan_video_ids = sorted(video_ids - expected_ids)
@@ -1006,7 +1020,11 @@ def delete_saved_episode(env, episode_id: int, progress_cb=None) -> bool:
             f"Renumbered videos {episode_id + 1}..{n_episodes - 1} "
             f"-> {episode_id}..{n_episodes - 2}."
         )
-    check_episode_alignment(env)
+    # 删除后：目录里若本来就没 video，不要强校验
+    has_any_video = env.video_dir.exists() and any(
+        p.is_dir() and p.name.isdigit() for p in env.video_dir.iterdir()
+    )
+    check_episode_alignment(env, require_videos=has_any_video)
     return True
 
 
@@ -2669,7 +2687,8 @@ def open_offline_dataset(path: str | Path):
     if fmt == "zarr":
         env = OfflineDatasetEnv(out)
         try:
-            check_episode_alignment(env)
+            # 管理页：缺视频只警告（可能是 --no_save_videos 数据集）
+            check_episode_alignment(env, require_videos=True)
         except RuntimeError as exc:
             print(f"[dataset] alignment warning ({out}): {exc}")
         return env
@@ -5984,7 +6003,9 @@ def run_collect_session(
                         print(f"[ready] {detail}", flush=True)
                         last_wait_log = now
                     time.sleep(0.1)
-                check_episode_alignment(env)
+                check_episode_alignment(
+                    env, require_videos=bool(save_videos)
+                )
                 _web_log(web_state, "Env ready · 开始启动微调")
 
                 if web and web_state is not None and web_cmds is not None:

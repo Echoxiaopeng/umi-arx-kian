@@ -91,6 +91,7 @@ from modules.arx5_env_with_images_bimanual_rs import Arx5EnvWithImages  # noqa: 
 from modules.eval_kai0_web_ui import (  # noqa: E402
     CommandQueue,
     SharedEvalState,
+    compute_camera_latency,
     make_progress_cb,
     obs_to_jpeg,
     start_eval_web_ui,
@@ -727,6 +728,9 @@ def run_rtc_v2(
                 next_t = time.monotonic()
 
     # Same warmup as v1: plain + RTC guidance compile (unless skipped).
+    if web_state is not None:
+        web_state.update(mode="WARMUP", control_ready=False)
+        web_state.append_log("policy warmup…")
     obs, state = _get_obs_state()
     if skip_server_warmup:
         print(
@@ -797,6 +801,10 @@ def run_rtc_v2(
             joints = _v1.measured_state(env)
         except Exception:  # noqa: BLE001
             joints = np.zeros(ACTION_DIM, dtype=np.float64)
+        try:
+            cam_lat = compute_camera_latency(env, obs)
+        except Exception:  # noqa: BLE001
+            cam_lat = []
         web_state.update(
             mode=mode,
             step=step_count,
@@ -810,6 +818,7 @@ def run_rtc_v2(
             rtt_s=float(delay_tracker.last_rtt_s),
             joints14=joints,
             prompt=prompt,
+            camera_latency=cam_lat,
             jpeg=obs_to_jpeg(obs),
         )
 
@@ -824,6 +833,7 @@ def run_rtc_v2(
     if web_state is not None:
         web_state.update(
             mode="HOLD",
+            control_ready=True,
             frequency=float(frequency),
             inference_rate=float(inference_rate),
             dispatch="tick" if use_immediate else "schedule",
@@ -2118,6 +2128,10 @@ def run_dagger_v2(
             joints = _v1.measured_state(env)
         except Exception:  # noqa: BLE001
             joints = np.zeros(ACTION_DIM, dtype=np.float64)
+        try:
+            cam_lat = compute_camera_latency(env, obs)
+        except Exception:  # noqa: BLE001
+            cam_lat = []
         web_state.update(
             mode=_mode_name(),
             step=step_count,
@@ -2131,6 +2145,7 @@ def run_dagger_v2(
             rtt_s=float(delay_tracker.last_rtt_s),
             joints14=joints,
             prompt=prompt,
+            camera_latency=cam_lat,
             jpeg=obs_to_jpeg(obs) if with_jpeg else None,
         )
 
@@ -2158,6 +2173,9 @@ def run_dagger_v2(
             )
 
     # Warmup (same as eval path).
+    if web_state is not None:
+        web_state.update(mode="WARMUP", control_ready=False)
+        web_state.append_log("policy warmup…")
     obs, state = _get_obs_state()
     if skip_server_warmup:
         _log(
@@ -2215,6 +2233,7 @@ def run_dagger_v2(
     if web_state is not None:
         web_state.update(
             mode="IDLE",
+            control_ready=True,
             frequency=float(frequency),
             inference_rate=float(inference_rate),
             dispatch="tick" if use_immediate else "schedule",
@@ -3098,11 +3117,14 @@ def main(
                 )
                 if web_state is not None:
                     web_state.clear_progress()
-                    web_state.update(mode="HOLD")
+                    # Init done, but policy warmup has not run yet — keep C disabled.
+                    web_state.update(mode="HOLD", control_ready=False)
                     try:
+                        _obs0 = env.get_obs()
                         web_state.update(
-                            jpeg=obs_to_jpeg(env.get_obs()),
+                            jpeg=obs_to_jpeg(_obs0),
                             joints14=_v1.measured_state(env),
+                            camera_latency=compute_camera_latency(env, _obs0),
                         )
                     except Exception:  # noqa: BLE001
                         pass

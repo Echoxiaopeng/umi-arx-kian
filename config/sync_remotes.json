@@ -8,6 +8,14 @@
     {
       "dest": "kian@58.251.254.222:/home/kian/kai0/data/FlattenFold/fold_clothes",
       "label": ""
+    },
+    {
+      "dest": "kian@58.251.254.222:/home/kian/openpi-umi-robust_try/data",
+      "label": ""
+    },
+    {
+      "dest": "kian@58.251.254.222:/home/kian/kai0/data/FlattenFold/fold_socks",
+      "label": ""
     }
   ]
 }

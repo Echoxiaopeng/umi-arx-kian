@@ -61,6 +61,10 @@ class SharedEvalState:
         self.joints14: list[float] = [0.0] * 14
         self.prompt: str = ""
         self.controls: str = "C start · S stop · Enter init · Q home"
+        # False until policy warmup finishes and the control loop is draining cmds.
+        self.control_ready: bool = False
+        # Per-camera preview lag: [{idx, label, age_ms, fresh_ms, skew_ms, is_ref}, ...]
+        self.camera_latency: list[dict] = []
         self._jpeg: bytes = b""
         self.logs: list[str] = []
 
@@ -72,6 +76,8 @@ class SharedEvalState:
                         self._jpeg = bytes(value)
                 elif key == "logs":
                     self.logs = list(value)
+                elif key == "camera_latency":
+                    self.camera_latency = list(value or [])
                 elif key == "joints14":
                     self.joints14 = [float(x) for x in np.asarray(value).reshape(-1)]
                 elif hasattr(self, key):
@@ -126,9 +132,58 @@ class SharedEvalState:
                 "joints14": list(self.joints14),
                 "prompt": self.prompt,
                 "controls": self.controls,
+                "control_ready": bool(self.control_ready),
+                "camera_latency": list(self.camera_latency),
                 "logs": list(self.logs[-80:]),
                 "t": time.time(),
             }
+
+
+_CAM_SHORT_LABELS = {0: "L", 1: "M", 2: "R"}
+
+
+def compute_camera_latency(env: Any, obs: dict | None = None) -> list[dict]:
+    """Per-camera lag of the frames currently used for policy / preview.
+
+    age_ms   = now - selected-frame timestamp (how stale the obs frame is)
+    fresh_ms = now - ring-buffer newest receive time (capture keeping up?)
+    skew_ms  = selected timestamp - align reference (cross-cam offset)
+    """
+    cam_data = getattr(env, "last_camera_data", None)
+    if not cam_data:
+        return []
+    now = time.time()
+    if obs is not None and "timestamp" in obs:
+        t_ref = float(np.asarray(obs["timestamp"]).reshape(-1)[-1])
+    else:
+        t_ref = float(getattr(env, "last_align_timestamp", None) or now)
+    align_idx = getattr(env, "last_align_camera_idx", None)
+    out: list[dict] = []
+    for cam_idx in sorted(cam_data.keys()):
+        value = cam_data[cam_idx]
+        ts = np.asarray(value["timestamp"], dtype=np.float64)
+        if ts.size == 0:
+            continue
+        nn = int(np.argmin(np.abs(ts - t_ref)))
+        t_sel = float(ts[nn])
+        t_latest = float(ts[-1])
+        recv = value.get("camera_receive_timestamp")
+        if recv is not None:
+            recv_arr = np.asarray(recv, dtype=np.float64)
+            t_recv_latest = float(recv_arr[-1]) if recv_arr.size else t_latest
+        else:
+            t_recv_latest = t_latest
+        out.append(
+            {
+                "idx": int(cam_idx),
+                "label": _CAM_SHORT_LABELS.get(int(cam_idx), f"C{cam_idx}"),
+                "age_ms": round((now - t_sel) * 1000.0, 1),
+                "fresh_ms": round((now - t_recv_latest) * 1000.0, 1),
+                "skew_ms": round((t_sel - t_ref) * 1000.0, 1),
+                "is_ref": align_idx is not None and int(cam_idx) == int(align_idx),
+            }
+        )
+    return out
 
 
 def obs_to_jpeg(obs: dict, *, quality: int = 70, max_width: int = 960) -> bytes:
@@ -312,6 +367,21 @@ class EvalWebServer:
                     action = payload.get("action")
                     if not action:
                         self._send_json(400, {"error": "action required"})
+                        return
+                    act = str(action).strip().lower()
+                    # Reject motion start while warmup / init — otherwise C sits in
+                    # the queue and fires the moment the control loop begins.
+                    if act in {"start", "c"} and not bool(
+                        getattr(state, "control_ready", False)
+                    ):
+                        self._send_json(
+                            409,
+                            {
+                                "ok": False,
+                                "error": "control not ready (warmup)",
+                                "action": action,
+                            },
+                        )
                         return
                     extra = {k: v for k, v in payload.items() if k != "action"}
                     cmd_queue.put(str(action), **extra)
