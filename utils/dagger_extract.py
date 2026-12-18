@@ -159,6 +159,55 @@ def dataset_has_intervention(src: str | Path) -> bool:
     return any(inter.glob("episode_*.npy"))
 
 
+def episode_intervention_info(src: str | Path) -> dict[int, dict]:
+    """Per-episode DAgger tags for the episode list UI.
+
+    Returns ``{ep_id: {kind, human_steps, n_steps, human_ratio}}``.
+    ``kind`` is one of: ``policy`` (all zeros), ``policy_human`` (any human),
+    ``unlabeled``, ``mismatch``. Empty dict if no ``intervention/``.
+    """
+    src = Path(src)
+    zarr_path = src / "replay_buffer.zarr"
+    inter_dir = src / "intervention"
+    if not zarr_path.exists() or not inter_dir.is_dir():
+        return {}
+    buf = ReplayBuffer.create_from_path(str(zarr_path), mode="r")
+    ends = np.asarray(buf.episode_ends[:], dtype=np.int64)
+    ep_lens = np.diff(np.concatenate([[0], ends]))
+    n_ep = len(ep_lens)
+    mapping = build_label_mapping(src, ep_lens)
+    out: dict[int, dict] = {}
+    for ep in range(n_ep):
+        n_steps = int(ep_lens[ep])
+        fid = mapping.get(ep)
+        if fid is None:
+            out[ep] = {
+                "kind": "unlabeled",
+                "human_steps": 0,
+                "n_steps": n_steps,
+                "human_ratio": 0.0,
+            }
+            continue
+        lab = np.asarray(np.load(inter_dir / f"episode_{fid}.npy")).reshape(-1)
+        if len(lab) != n_steps:
+            out[ep] = {
+                "kind": "mismatch",
+                "human_steps": 0,
+                "n_steps": n_steps,
+                "human_ratio": 0.0,
+            }
+            continue
+        h = int(lab.sum())
+        ratio = float(h) / float(n_steps) if n_steps > 0 else 0.0
+        out[ep] = {
+            "kind": "policy" if h == 0 else "policy_human",
+            "human_steps": h,
+            "n_steps": n_steps,
+            "human_ratio": ratio,
+        }
+    return out
+
+
 def inspect_intervention(src: str | Path) -> dict:
     """Quick stats for UI: n_ep, n_with_labels, n_policy, n_human_eps, unlabeled."""
     src = Path(src)
@@ -177,28 +226,23 @@ def inspect_intervention(src: str | Path) -> dict:
     }
     if not zarr_path.exists() or not inter_dir.is_dir():
         return out
-    buf = ReplayBuffer.create_from_path(str(zarr_path), mode="r")
-    ends = np.asarray(buf.episode_ends[:], dtype=np.int64)
-    ep_lens = np.diff(np.concatenate([[0], ends]))
-    n_ep = len(ep_lens)
-    out["n_episodes"] = int(n_ep)
+    by_ep = episode_intervention_info(src)
+    out["n_episodes"] = int(len(by_ep))
     out["has_intervention"] = True
-    mapping = build_label_mapping(src, ep_lens)
-    for ep in range(n_ep):
-        fid = mapping.get(ep)
-        if fid is None:
+    for info in by_ep.values():
+        kind = info.get("kind")
+        n_steps = int(info.get("n_steps") or 0)
+        h = int(info.get("human_steps") or 0)
+        if kind == "unlabeled":
             out["n_unlabeled"] += 1
-            continue
-        lab = np.load(inter_dir / f"episode_{fid}.npy")
-        if len(lab) != int(ep_lens[ep]):
+        elif kind == "mismatch":
             out["n_mismatch"] += 1
-            continue
-        out["n_labeled"] += 1
-        h = int(np.asarray(lab).sum())
-        if h == 0:
+        elif kind == "policy":
+            out["n_labeled"] += 1
             out["n_policy_only"] += 1
-            out["policy_steps"] += int(ep_lens[ep])
-        else:
+            out["policy_steps"] += n_steps
+        elif kind == "policy_human":
+            out["n_labeled"] += 1
             out["n_human_eps"] += 1
             out["human_steps"] += h
     return out

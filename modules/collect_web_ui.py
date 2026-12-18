@@ -696,6 +696,13 @@ def list_episodes(env) -> list[dict]:
     rb = env.replay_buffer
     n = int(rb.n_episodes)
     video_dir = Path(env.video_dir)
+    dagger_by_ep: dict = {}
+    try:
+        from utils.dagger_extract import episode_intervention_info
+
+        dagger_by_ep = episode_intervention_info(Path(env.output_dir))
+    except Exception:
+        dagger_by_ep = {}
     out: list[dict] = []
     for eid in range(n):
         sl = rb.get_episode_slice(eid)
@@ -710,14 +717,18 @@ def list_episodes(env) -> list[dict]:
                     duration = float(ts[-1] - ts[0])
         except Exception:
             pass
-        out.append(
-            {
-                "id": eid,
-                "n_steps": n_steps,
-                "duration": duration,
-                "has_video": bool(has_video),
-            }
-        )
+        row: dict = {
+            "id": eid,
+            "n_steps": n_steps,
+            "duration": duration,
+            "has_video": bool(has_video),
+        }
+        info = dagger_by_ep.get(eid)
+        if isinstance(info, dict) and info.get("kind"):
+            row["dagger_kind"] = str(info["kind"])
+            row["human_steps"] = int(info.get("human_steps") or 0)
+            row["human_ratio"] = float(info.get("human_ratio") or 0.0)
+        out.append(row)
     return out
 
 

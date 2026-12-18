@@ -1518,7 +1518,46 @@
       cursor: pointer;
     }
     .ep-list li .ep-body { flex: 1 1 auto; min-width: 0; }
+    .ep-list .ep-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .ep-list .ep-title-row strong { font-weight: 650; }
+    .ep-dagger-tag {
+      display: inline-block;
+      font-size: 0.68rem;
+      font-weight: 600;
+      line-height: 1.2;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .ep-dagger-tag.policy {
+      color: #1a7f37;
+      border-color: color-mix(in srgb, #1a7f37 35%, var(--border));
+      background: color-mix(in srgb, #1a7f37 12%, transparent);
+    }
+    .ep-dagger-tag.policy-human {
+      color: #9a6700;
+      border-color: color-mix(in srgb, #9a6700 40%, var(--border));
+      background: color-mix(in srgb, #9a6700 14%, transparent);
+    }
+    .ep-dagger-tag.unlabeled,
+    .ep-dagger-tag.mismatch {
+      color: var(--muted);
+      opacity: 0.9;
+    }
     .ep-list .meta { color: var(--muted); font-size: 0.75rem; }
+    .browse-ep-list .ep-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
     .ep-select-bar {
       display: flex;
       align-items: center;
@@ -3004,6 +3043,7 @@
   <script>
     const $ = (id) => document.getElementById(id);
     let status = {};
+    let cachedEpisodes = [];
     let selectedEp = null; // number | 'live' | null
     let checkedEps = new Set(); // multi-select for copy subset
     let series = null;
@@ -4011,10 +4051,12 @@
         }
         const dur = ep.duration != null ? `${Number(ep.duration).toFixed(1)}s` : "?s";
         const taskBit = truncateTaskMeta(ep.tasks);
+        const daggerBit = formatDaggerMetaBit(ep);
         const meta =
           `${ep.n_steps} steps · ${dur}${ep.has_video ? " · video" : ""}` +
+          daggerBit +
           (taskBit ? `\n${taskBit}` : "");
-        li.innerHTML = `<strong>Ep ${ep.id}</strong><div class="meta"></div>`;
+        li.innerHTML = `${daggerTitleHtml(ep)}<div class="meta"></div>`;
         const metaEl = li.querySelector(".meta");
         if (metaEl) metaEl.textContent = meta;
         li.onclick = () => selectBrowseEpisode(ep.id);
@@ -6135,6 +6177,7 @@
       if (dirChanged) {
         selectedEp = null;
         checkedEps.clear();
+        cachedEpisodes = [];
         series = null;
         stopPlay();
         $("btnDelete").disabled = true;
@@ -6607,9 +6650,69 @@
             Array.isArray(ep.tasks) && ep.tasks.length
               ? String(ep.tasks[0]).slice(0, 24)
               : "";
-          return `${ep.id}:${ep.n_steps}:${ep.duration ?? ""}:${ep.has_video ? 1 : 0}:${task0}`;
+          const dk = ep.dagger_kind || "";
+          const hr =
+            ep.human_ratio != null ? Number(ep.human_ratio).toFixed(3) : "";
+          return `${ep.id}:${ep.n_steps}:${ep.duration ?? ""}:${ep.has_video ? 1 : 0}:${task0}:${dk}:${hr}`;
         })
         .join("|");
+    }
+
+    function daggerKindLabel(kind) {
+      const k = String(kind || "");
+      if (k === "policy") return "纯 policy";
+      if (k === "policy_human") return "policy+human";
+      if (k === "unlabeled") return "无标签";
+      if (k === "mismatch") return "标签异常";
+      return "";
+    }
+
+    function daggerKindClass(kind) {
+      const k = String(kind || "");
+      if (k === "policy") return "policy";
+      if (k === "policy_human") return "policy-human";
+      if (k === "unlabeled") return "unlabeled";
+      if (k === "mismatch") return "mismatch";
+      return "";
+    }
+
+    function formatDaggerMetaBit(ep) {
+      const kind = ep && ep.dagger_kind;
+      if (!kind) return "";
+      if (kind === "policy_human") {
+        const hs = Number(ep.human_steps);
+        const ratio = Number(ep.human_ratio);
+        const pct =
+          Number.isFinite(ratio) && ratio >= 0
+            ? ` · human ${(ratio * 100).toFixed(0)}%`
+            : "";
+        const stepsBit =
+          Number.isFinite(hs) && hs > 0 ? ` · human ${hs} steps` : "";
+        // Prefer compact percent; fall back to step count if ratio missing
+        return pct || stepsBit;
+      }
+      return "";
+    }
+
+    function daggerTitleHtml(ep) {
+      const label = daggerKindLabel(ep && ep.dagger_kind);
+      if (!label) return `<strong>Ep ${ep.id}</strong>`;
+      const cls = daggerKindClass(ep.dagger_kind);
+      const hs = Number(ep.human_steps);
+      const ratio = Number(ep.human_ratio);
+      let tip = label;
+      if (ep.dagger_kind === "policy_human" && Number.isFinite(hs)) {
+        tip += ` · human ${hs} steps`;
+        if (Number.isFinite(ratio)) tip += ` (${(ratio * 100).toFixed(1)}%)`;
+      } else if (ep.dagger_kind === "policy") {
+        tip = "全程模型控制，无人工介入";
+      }
+      return (
+        `<div class="ep-title-row">` +
+        `<strong>Ep ${ep.id}</strong>` +
+        `<span class="ep-dagger-tag ${cls}" title="${tip}">${label}</span>` +
+        `</div>`
+      );
     }
 
     function truncateTaskMeta(tasks, maxLen) {
@@ -6778,8 +6881,10 @@
         }
         const dur = ep.duration != null ? `${ep.duration.toFixed(1)}s` : "?s";
         const taskBit = truncateTaskMeta(ep.tasks);
+        const daggerBit = formatDaggerMetaBit(ep);
         const meta =
           `${ep.n_steps} steps · ${dur}${ep.has_video ? " · video" : ""}` +
+          daggerBit +
           (taskBit ? `\n${taskBit}` : "");
         const cb = document.createElement("input");
         cb.type = "checkbox";
@@ -6795,7 +6900,7 @@
         });
         const body = document.createElement("div");
         body.className = "ep-body";
-        body.innerHTML = `<strong>Ep ${ep.id}</strong><div class="meta"></div>`;
+        body.innerHTML = `${daggerTitleHtml(ep)}<div class="meta"></div>`;
         const metaEl = body.querySelector(".meta");
         if (metaEl) {
           metaEl.style.whiteSpace = "pre-wrap";
@@ -7678,9 +7783,22 @@
       syncCheckedEpLabels();
       $("btnDelete").disabled = false;
       setTrimControlsEnabled(true);
+      const epMeta = (
+        Array.isArray(status.episodes) && status.episodes.length
+          ? status.episodes
+          : cachedEpisodes
+      ).find((e) => Number(e.id) === Number(id));
+      const daggerLbl = daggerKindLabel(epMeta && epMeta.dagger_kind);
+      const daggerSuffix = daggerLbl ? ` · ${daggerLbl}` : "";
       $("viewerMsg").textContent = `Loading episode ${id}…`;
-      if ($("videoHeading")) $("videoHeading").textContent = `Episode ${id}`;
-      if ($("vizEpisodeTitle")) $("vizEpisodeTitle").textContent = `EPISODE ${id}`;
+      if ($("videoHeading")) {
+        $("videoHeading").textContent = `Episode ${id}${daggerSuffix}`;
+      }
+      if ($("vizEpisodeTitle")) {
+        $("vizEpisodeTitle").textContent = `EPISODE ${id}${
+          daggerLbl ? `  ${daggerLbl}` : ""
+        }`;
+      }
       try {
         const r = await fetch(`/api/episodes/${id}/series?max_points=2000`);
         const data = await r.json();
@@ -7696,6 +7814,8 @@
             : "";
         $("viewerMsg").textContent =
           `Episode ${id} · ${data.n_steps} steps` +
+          daggerSuffix +
+          formatDaggerMetaBit(epMeta || {}) +
           (taskOne ? ` · ${truncateTaskMeta(data.tasks, 60)}` : "");
         updateTrimRangeLabel();
         syncVizHeader(status);
@@ -9518,6 +9638,11 @@
         const url = forceList ? "/api/status?episodes=1" : "/api/status";
         const r = await fetch(url);
         status = await r.json();
+        if (Array.isArray(status.episodes)) {
+          cachedEpisodes = status.episodes;
+        } else if (cachedEpisodes.length) {
+          status.episodes = cachedEpisodes;
+        }
         updateControls(status);
         // 只在显式要列表时刷新；内容未变则跳过重建，避免 ep-list 滚动条被重置
         if (forceList && status.episodes) {

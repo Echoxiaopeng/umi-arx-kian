@@ -53,22 +53,55 @@ class StreamActionBuffer:
         actions_chunk: np.ndarray,
         max_k: int,
         min_m: int = 8,
-    ) -> None:
+    ) -> dict[str, float | int]:
+        """Merge a new action chunk into the queue.
+
+        Returns a small diagnostic dict for shake forensics (always present):
+        ``buf_before``, ``buf_after``, ``k_before``, ``drop_n``, ``overlap``,
+        ``splice_L`` / ``splice_R`` (max |old0-new0| on each arm after trim),
+        ``chunk_dL`` / ``chunk_dR`` (max adjacent step inside the kept chunk).
+        """
+        stats: dict[str, float | int] = {
+            "buf_before": 0,
+            "buf_after": 0,
+            "k_before": 0,
+            "drop_n": 0,
+            "overlap": 0,
+            "splice_L": 0.0,
+            "splice_R": 0.0,
+            "chunk_dL": 0.0,
+            "chunk_dR": 0.0,
+            "skipped": 0,
+        }
         with self.lock:
+            stats["buf_before"] = int(len(self.cur_chunk))
+            stats["k_before"] = int(self.k)
             if actions_chunk is None or len(actions_chunk) == 0:
-                return
+                stats["skipped"] = 1
+                stats["buf_after"] = int(len(self.cur_chunk))
+                return stats
             max_k = max(0, int(max_k))
             min_m = max(1, int(min_m))
             drop_n = min(self.k, max_k)
+            stats["drop_n"] = int(drop_n)
             if drop_n >= len(actions_chunk):
-                return
+                stats["skipped"] = 1
+                stats["buf_after"] = int(len(self.cur_chunk))
+                return stats
             arr = np.asarray(actions_chunk, dtype=np.float64)
             new_chunk = [arr[i].copy() for i in range(drop_n, len(arr))]
+            kept = np.asarray(new_chunk, dtype=np.float64)
+            if kept.shape[0] >= 2:
+                d = np.max(np.abs(np.diff(kept[:, :6], axis=0)), axis=1)
+                stats["chunk_dL"] = float(np.max(d)) if d.size else 0.0
+                d = np.max(np.abs(np.diff(kept[:, 7:13], axis=0)), axis=1)
+                stats["chunk_dR"] = float(np.max(d)) if d.size else 0.0
 
             if str(self.smooth_method).lower() == "raw":
                 self.cur_chunk = deque(new_chunk)
                 self.k = 0
-                return
+                stats["buf_after"] = int(len(self.cur_chunk))
+                return stats
 
             if len(self.cur_chunk) == 0 and self.last_action is not None:
                 old_list = [
@@ -86,17 +119,25 @@ class StreamActionBuffer:
                 elif len(old_list) == 0:
                     self.cur_chunk = deque(new_chunk)
                     self.k = 0
-                    return
+                    stats["buf_after"] = int(len(self.cur_chunk))
+                    return stats
 
             new_list = list(new_chunk)
             overlap_len = min(len(old_list), len(new_list))
             if overlap_len <= 0:
                 self.cur_chunk = deque(new_list)
                 self.k = 0
-                return
+                stats["buf_after"] = int(len(self.cur_chunk))
+                return stats
             if len(old_list) > len(new_list):
                 old_list = old_list[: len(new_list)]
                 overlap_len = len(new_list)
+
+            old0 = np.asarray(old_list[0], dtype=np.float64)
+            new0 = np.asarray(new_list[0], dtype=np.float64)
+            stats["splice_L"] = float(np.max(np.abs(old0[0:6] - new0[0:6])))
+            stats["splice_R"] = float(np.max(np.abs(old0[7:13] - new0[7:13])))
+            stats["overlap"] = int(overlap_len)
 
             w_old = blend_fade_weights(overlap_len, fade="smoothstep").astype(np.float64)
             w_new = 1.0 - w_old
@@ -108,6 +149,8 @@ class StreamActionBuffer:
             combined = smoothed + new_list[overlap_len:]
             self.cur_chunk = deque([a.copy() for a in combined])
             self.k = 0
+            stats["buf_after"] = int(len(self.cur_chunk))
+            return stats
 
     def pop_next_action(self) -> np.ndarray | None:
         with self.lock:

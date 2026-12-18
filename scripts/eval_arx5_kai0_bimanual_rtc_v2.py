@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Kai0 ARX5 bimanual eval — RTC v2 (official async + StreamActionBuffer).
-263 537 430
+
 Aligns client scheduling with kai0
 ``train_deploy_alignment/inference/arx/inference/arx_openpi_inference_rtc.py``:
 
@@ -12,10 +12,10 @@ Aligns client scheduling with kai0
 
 Still uses this repo's ZMQ/camera stack (not ROS2).
 
-Example (policy server must be started with ``--rtc``)::
+Example for model H=16 (policy server must be started with ``--rtc``)::
 
-# 效果不错，很平滑。
-# C→S → data_local/kai0_eval/model_traj/replay_buffer.zarr（采集同款，无 videos）
+# H=16: keep latency_k/min_m small so trim+blend do not eat the whole chunk.
+# (H=50 used --chunk-size 50 --latency-k 8 --min-smooth-steps 10.)
 conda activate umi-arx
 python scripts/eval_arx5_kai0_bimanual_rtc_v2.py \
   --policy-ip 127.0.0.1 --policy-port 8000 \
@@ -466,6 +466,36 @@ def _tighten_grippers(
     return out
 
 
+def _clamp_rtc_buffer_params(
+    *,
+    horizon: int,
+    latency_k: int,
+    min_smooth_steps: int,
+    tag: str = "v2",
+) -> tuple[int, int]:
+    """Keep latency trim from eating a short horizon; allow a longer blend pad.
+
+    ``latency_k`` is capped (~H/4). ``min_smooth_steps`` may be larger (up to
+    roughly H-k-1) so H=16 can still temporally overlap most of the leftover.
+    """
+    h = max(1, int(horizon))
+    old_k, old_m = int(latency_k), int(min_smooth_steps)
+    k_cap = max(1, h // 4)
+    k = min(old_k, k_cap)
+    m_cap = max(1, h - k - 1)
+    m = min(old_m, m_cap)
+    if k + m >= h:
+        k = min(k, max(1, h // 4))
+        m = max(1, h - k - 1)
+    if (k, m) != (old_k, old_m):
+        print(
+            f"[{tag}] H={h}: clamped latency_k {old_k}->{k}, "
+            f"min_smooth_steps {old_m}->{m} (short-horizon safe)",
+            flush=True,
+        )
+    return k, m
+
+
 def _policy_anchor(
     last_commanded: np.ndarray | None,
     measured: np.ndarray,
@@ -681,8 +711,10 @@ def run_rtc_v2(
                     max_guidance_weight=rtc_max_guidance_weight,
                     enable_rtc=True,
                 )
-                # Official also exposes mask_prefix_delay on the wire when set.
-                payload["mask_prefix_delay"] = bool(rtc_mask_prefix_delay)
+                # Only send when True. Always sending False still enters the jitted
+                # sample_actions kwargs and trips TracerBoolConversionError in pi0_rtc.
+                if rtc_mask_prefix_delay:
+                    payload["mask_prefix_delay"] = True
 
                 t0 = time.monotonic()
                 result = policy.infer(payload)
@@ -694,7 +726,7 @@ def run_rtc_v2(
 
                 with prev_chunk_lock:
                     rtc_prev_chunk = np.asarray(actions, dtype=np.float32)
-                buffer.integrate_new_chunk(
+                integ = buffer.integrate_new_chunk(
                     actions,
                     max_k=int(latency_k),
                     min_m=int(min_smooth_steps),
@@ -707,6 +739,26 @@ def run_rtc_v2(
                     delay_steps=int(delay_tracker.pred_delay_steps),
                     exec_h=exec_h,
                     obs=obs,
+                )
+                # Per-infer shake forensics (chunk splice / internal step).
+                adj = np.diff(actions, axis=0)
+                chunk_dL = (
+                    float(np.max(np.abs(adj[:, 0:6]))) if adj.size else 0.0
+                )
+                chunk_dR = (
+                    float(np.max(np.abs(adj[:, 7:13]))) if adj.size else 0.0
+                )
+                print(
+                    f"[v2/shake] infer=#{infer_count} rtt={rtt:.3f}s "
+                    f"delay={delay_tracker.pred_delay_steps} "
+                    f"k={integ.get('k_before', 0)} drop={integ.get('drop_n', 0)} "
+                    f"buf={integ.get('buf_before', 0)}→{integ.get('buf_after', 0)} "
+                    f"ov={integ.get('overlap', 0)} "
+                    f"splice L={float(integ.get('splice_L', 0)):.3f} "
+                    f"R={float(integ.get('splice_R', 0)):.3f} "
+                    f"chunk_step L={chunk_dL:.3f} R={chunk_dR:.3f} "
+                    f"first={np.round(actions[0], 3)}",
+                    flush=True,
                 )
                 now = time.monotonic()
                 if now - last_infer_log > 1.0:
@@ -767,8 +819,16 @@ def run_rtc_v2(
         chunk_size = action_horizon
         exec_h = int(chunk_size if rtc_execute_horizon is None else rtc_execute_horizon)
         exec_h = max(1, min(exec_h, chunk_size))
+    latency_k, min_smooth_steps = _clamp_rtc_buffer_params(
+        horizon=chunk_size,
+        latency_k=latency_k,
+        min_smooth_steps=min_smooth_steps,
+        tag="v2",
+    )
     recorder.meta["chunk_size"] = int(chunk_size)
     recorder.meta["exec_h"] = int(exec_h)
+    recorder.meta["latency_k"] = int(latency_k)
+    recorder.meta["min_smooth_steps"] = int(min_smooth_steps)
 
     with prev_chunk_lock:
         rtc_prev_chunk = np.tile(
@@ -997,6 +1057,30 @@ def run_rtc_v2(
                 gripper_grasp_width=gripper_grasp_width,
                 gripper_tighten=gripper_tighten,
             )
+            act_a = np.asarray(act, dtype=np.float64).reshape(ACTION_DIM)
+            grd_a = np.asarray(guarded, dtype=np.float64).reshape(ACTION_DIM)
+            meas_a = np.asarray(measured, dtype=np.float64).reshape(ACTION_DIM)
+            sat_l = float(np.max(np.abs(grd_a[0:6] - act_a[0:6])))
+            sat_r = float(np.max(np.abs(grd_a[7:13] - act_a[7:13])))
+            track_l = float(np.max(np.abs(meas_a[0:6] - grd_a[0:6])))
+            track_r = float(np.max(np.abs(meas_a[7:13] - grd_a[7:13])))
+            if last_commanded is None:
+                step_l = step_r = 0.0
+            else:
+                prev_c = np.asarray(last_commanded, dtype=np.float64).reshape(
+                    ACTION_DIM
+                )
+                step_l = float(np.max(np.abs(grd_a[0:6] - prev_c[0:6])))
+                step_r = float(np.max(np.abs(grd_a[7:13] - prev_c[7:13])))
+            # Warn when rate-limit sat, big cmd step, or tracking lag grows.
+            shake_hot = (
+                sat_l >= 0.9 * float(max_joint_step)
+                or sat_r >= 0.9 * float(max_joint_step)
+                or step_l >= 0.05
+                or step_r >= 0.05
+                or track_l >= 0.08
+                or track_r >= 0.08
+            )
             if use_immediate:
                 # Blend over one control period on the ~200 Hz interpolator.
                 # Hard set_joint_position every 20 Hz tick causes step jitter.
@@ -1018,6 +1102,17 @@ def run_rtc_v2(
                 mode="POLICY",
                 obs=obs,
             )
+            if shake_hot or step_count % 20 == 0:
+                tag = "WARN" if shake_hot else "ctrl"
+                print(
+                    f"[v2/shake] {tag} step={step_count} buf={len(buffer)} "
+                    f"delay={delay_tracker.pred_delay_steps} "
+                    f"cmd_step L={step_l:.3f} R={step_r:.3f} "
+                    f"sat|grd-act| L={sat_l:.3f} R={sat_r:.3f} "
+                    f"track|meas-grd| L={track_l:.3f} R={track_r:.3f} "
+                    f"reanchor={int(reanchored)}",
+                    flush=True,
+                )
             if step_count % 40 == 0:
                 print(
                     f"[v2/ctrl] step={step_count} buf={len(buffer)} "
@@ -1721,7 +1816,8 @@ def run_dagger_v2(
                     max_guidance_weight=rtc_max_guidance_weight,
                     enable_rtc=True,
                 )
-                payload["mask_prefix_delay"] = bool(rtc_mask_prefix_delay)
+                if rtc_mask_prefix_delay:
+                    payload["mask_prefix_delay"] = True
                 t0 = time.monotonic()
                 result = policy.infer(payload)
                 rtt = time.monotonic() - t0
@@ -1746,7 +1842,7 @@ def run_dagger_v2(
                     raise RuntimeError(f"bad actions shape {actions.shape}")
                 with prev_chunk_lock:
                     rtc_prev_chunk = np.asarray(actions, dtype=np.float32)
-                buffer.integrate_new_chunk(
+                integ = buffer.integrate_new_chunk(
                     actions,
                     max_k=int(latency_k),
                     min_m=int(min_smooth_steps),
@@ -1759,6 +1855,24 @@ def run_dagger_v2(
                     delay_steps=int(delay_tracker.pred_delay_steps),
                     exec_h=exec_h,
                     obs=obs,
+                )
+                adj = np.diff(actions, axis=0)
+                chunk_dL = (
+                    float(np.max(np.abs(adj[:, 0:6]))) if adj.size else 0.0
+                )
+                chunk_dR = (
+                    float(np.max(np.abs(adj[:, 7:13]))) if adj.size else 0.0
+                )
+                print(
+                    f"[dagger/shake] infer=#{infer_count} rtt={rtt:.3f}s "
+                    f"delay={delay_tracker.pred_delay_steps} "
+                    f"k={integ.get('k_before', 0)} drop={integ.get('drop_n', 0)} "
+                    f"buf={integ.get('buf_before', 0)}→{integ.get('buf_after', 0)} "
+                    f"ov={integ.get('overlap', 0)} "
+                    f"splice L={float(integ.get('splice_L', 0)):.3f} "
+                    f"R={float(integ.get('splice_R', 0)):.3f} "
+                    f"chunk_step L={chunk_dL:.3f} R={chunk_dR:.3f}",
+                    flush=True,
                 )
                 now = time.monotonic()
                 if now - last_infer_log > 1.0:
@@ -2211,8 +2325,17 @@ def run_dagger_v2(
         chunk_size = action_horizon
         exec_h = int(chunk_size if rtc_execute_horizon is None else rtc_execute_horizon)
         exec_h = max(1, min(exec_h, chunk_size))
+    latency_k, min_smooth_steps = _clamp_rtc_buffer_params(
+        horizon=chunk_size,
+        latency_k=latency_k,
+        min_smooth_steps=min_smooth_steps,
+        tag="dagger",
+    )
+    buf_low_thresh = max(1, int(latency_k) // 2)
     recorder.meta["chunk_size"] = int(chunk_size)
     recorder.meta["exec_h"] = int(exec_h)
+    recorder.meta["latency_k"] = int(latency_k)
+    recorder.meta["min_smooth_steps"] = int(min_smooth_steps)
 
     with prev_chunk_lock:
         rtc_prev_chunk = np.tile(state.astype(np.float32)[None, :], (chunk_size, 1))
@@ -2220,6 +2343,7 @@ def run_dagger_v2(
     _log(
         f"[dagger] RTC v2 async+buffer: ctrl={frequency}Hz infer={inference_rate}Hz "
         f"H={chunk_size} exec_h={exec_h} smooth={smooth} "
+        f"min_m={min_smooth_steps} latency_k={latency_k} "
         f"dispatch={'tick' if use_immediate else 'schedule'} "
         f"buf_low<{buf_low_thresh} "
         f"flush_if_|act-meas|>={reanchor_flush_act_thresh:.2f} "
@@ -2731,10 +2855,10 @@ def run_dagger_v2(
 )
 @click.option(
     "--chunk-size",
-    default=50,
+    default=16,
     type=int,
     show_default=True,
-    help="Expected action horizon; overridden by warmup model H if different.",
+    help="Expected action horizon (H=16 default); overridden by warmup model H.",
 )
 @click.option(
     "--rtc-execute-horizon",
@@ -2755,17 +2879,17 @@ def run_dagger_v2(
 )
 @click.option(
     "--latency-k",
-    default=8,
+    default=4,
     type=int,
     show_default=True,
-    help="Max steps to drop from new chunk (= buffer.k cap), official default 8.",
+    help="Max steps to drop from new chunk (= buffer.k cap). Use ~4 for H=16, ~8 for H=50.",
 )
 @click.option(
     "--min-smooth-steps",
-    default=10,
+    default=4,
     type=int,
     show_default=True,
-    help="Temporal overlap pad length (official min_smooth_steps default 10).",
+    help="Temporal overlap pad length. Use ~4 for H=16, ~10 for H=50.",
 )
 @click.option(
     "--rtc-disable-smoothing",
